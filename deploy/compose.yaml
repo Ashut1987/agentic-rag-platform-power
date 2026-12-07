@@ -9,6 +9,7 @@ services:
     environment:
       API_HOST: 0.0.0.0
       API_PORT: "8000"
+      TELEMETRY_DB_FILE: /var/lib/agentic-rag/request_metrics.sqlite3
       PINECONE_API_KEY: ${PINECONE_API_KEY:?Set PINECONE_API_KEY in the root .env file}
       INDEX_NAME: ${INDEX_NAME:-agentic-rag-poc}
       PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-portfolio-documents}
@@ -19,6 +20,13 @@ services:
       LOCAL_MODEL_API_KEY: ${LOCAL_MODEL_API_KEY:-local-token-bypass}
       GENERATOR_MODEL: ${GENERATOR_MODEL:-local-model}
       CRITIC_MODEL: ${CRITIC_MODEL:-local-model}
+      REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-300}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      CRITIC_TIMEOUT_SECONDS: ${CRITIC_TIMEOUT_SECONDS:-15}
+      MAX_QUERY_REWRITES: ${MAX_QUERY_REWRITES:-1}
+      INGEST_VALIDATION_TIMEOUT_SECONDS: ${INGEST_VALIDATION_TIMEOUT_SECONDS:-60}
+      INDEX_READY_TIMEOUT_SECONDS: ${INDEX_READY_TIMEOUT_SECONDS:-60}
+      INGEST_DEDUPLICATE_IDENTICAL_CONTENT: ${INGEST_DEDUPLICATE_IDENTICAL_CONTENT:-false}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
       CORS_ORIGINS: http://localhost:8501,http://127.0.0.1:8501
     ports:
@@ -61,6 +69,7 @@ services:
       - --server.headless=true
     environment:
       API_URL: http://api:8000/api/v1/query
+      MONITORING_API_URL: http://api:8000/api/v1/monitoring
       HOME: /tmp
     ports:
       - "127.0.0.1:8501:8501"
@@ -75,6 +84,16 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"
+      interval: 30s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
 
 volumes:
   corpus-state:

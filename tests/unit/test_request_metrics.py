@@ -1,0 +1,80 @@
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from agentic_rag_platform.storage.request_metrics import (
+    initialize_metrics_store,
+    read_dashboard_metrics,
+    record_rating,
+    record_request,
+)
+
+
+class RequestMetricsTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.database_path = Path(self.temporary_directory.name) / "metrics.sqlite3"
+        initialize_metrics_store(self.database_path)
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def test_dashboard_aggregates_metadata_without_storing_content(self):
+        record_request(
+            "request-1",
+            "POST",
+            "/api/v1/query",
+            200,
+            125.5,
+            retrieved_chunks=5,
+            citation_count=3,
+            critic_passed=True,
+            path=self.database_path,
+        )
+        record_request(
+            "request-2",
+            "POST",
+            "/api/v1/query",
+            200,
+            225.5,
+            retrieved_chunks=0,
+            citation_count=0,
+            critic_passed=False,
+            path=self.database_path,
+        )
+        self.assertTrue(record_rating("request-1", "up", self.database_path))
+
+        dashboard = read_dashboard_metrics(path=self.database_path)
+
+        self.assertEqual(dashboard["summary"]["total_requests"], 2)
+        self.assertEqual(dashboard["summary"]["critic_rejections"], 1)
+        self.assertEqual(dashboard["summary"]["critic_pass_rate_pct"], 50.0)
+        self.assertEqual(dashboard["summary"]["positive_feedback"], 1)
+        self.assertEqual(len(dashboard["recent_requests"]), 2)
+        self.assertNotIn("prompt", dashboard["recent_requests"][0])
+        self.assertNotIn("response", dashboard["recent_requests"][0])
+
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(request_metrics)")}
+        self.assertNotIn("prompt", columns)
+        self.assertNotIn("response", columns)
+
+    def test_rating_only_applies_to_a_recorded_chat_query(self):
+        record_request(
+            "task-1",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            20,
+            task_type="extract",
+            path=self.database_path,
+        )
+
+        self.assertFalse(record_rating("missing", "up", self.database_path))
+        self.assertFalse(record_rating("task-1", "up", self.database_path))
+
+
+if __name__ == "__main__":
+    unittest.main()

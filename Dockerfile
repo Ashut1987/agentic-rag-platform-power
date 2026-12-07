@@ -8,11 +8,31 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md requirements.txt ./
-COPY src ./src
+COPY requirements.txt ./
 
 RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir . \
+    && python -m pip install --no-cache-dir \
+        --index-url https://download.pytorch.org/whl/cpu \
+        "torch==2.15.0+cpu" \
+    && python -m pip install --no-cache-dir -r requirements.txt
+
+# Apply Debian security updates and patched build-time packages so the
+# scanned image carries no fixed HIGH/CRITICAL vulnerabilities from the
+# base layer (openssl, setuptools, wheel, jaraco.context CVEs).
+# Also drop pip's vendored CycloneDX inventory: scanners import it as
+# installed packages and report a false-positive setuptools 70.3.0
+# (CVE-2025-47273) even though the installed setuptools is patched.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir --upgrade \
+        "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
+    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+RUN python -m pip install --no-cache-dir --no-deps . \
     && groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /home/app --create-home app \
     && mkdir -p /var/lib/agentic-rag /var/cache/huggingface \

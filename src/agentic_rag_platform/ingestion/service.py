@@ -50,17 +50,23 @@ def _read_document(path: Path, data_dir: Path) -> Document:
     )
 
 
-def load_documents(data_dir: Path) -> List[Document]:
+def load_documents(
+    data_dir: Path,
+    *,
+    deduplicate_content: bool = False,
+) -> List[Document]:
     supported_extensions = {".txt", ".pdf", ".docx"}
     documents = []
     seen_versions = set()
     for path in sorted(data_dir.rglob("*")):
         if path.is_file() and path.suffix.lower() in supported_extensions:
             document = _read_document(path, data_dir)
-            version = document.metadata["doc_version"]
-            if version not in seen_versions:
-                documents.append(document)
+            if deduplicate_content:
+                version = document.metadata["doc_version"]
+                if version in seen_versions:
+                    continue
                 seen_versions.add(version)
+            documents.append(document)
     return documents
 
 
@@ -71,9 +77,13 @@ def _vector_id(doc_id: str, doc_version: str, chunk_index: int, content: str) ->
 
 def _make_vectors(chunks: Iterable[Document], embeddings: HuggingFaceEmbeddings) -> List[dict]:
     vectors = []
-    for chunk_index, doc in enumerate(chunks):
+    chunk_indexes: dict[str, int] = {}
+    for doc in chunks:
         metadata = doc.metadata
         content = doc.page_content
+        document_key = f"{metadata['doc_id']}:{metadata['doc_version']}"
+        chunk_index = chunk_indexes.get(document_key, 0)
+        chunk_indexes[document_key] = chunk_index + 1
         vectors.append(
             {
                 "id": _vector_id(
@@ -97,6 +107,75 @@ def _make_vectors(chunks: Iterable[Document], embeddings: HuggingFaceEmbeddings)
             }
         )
     return vectors
+
+
+def _embedding_dimension(embeddings: HuggingFaceEmbeddings) -> int:
+    # langchain-huggingface stores the SentenceTransformer on `_client`; keep
+    # `client` as a fallback for versions that expose it publicly. Sentence
+    # Transformers 6 renamed the dimension accessor.
+    for attribute in ("_client", "client"):
+        client = getattr(embeddings, attribute, None)
+        for method_name in ("get_embedding_dimension", "get_sentence_embedding_dimension"):
+            get_dimension = getattr(client, method_name, None)
+            if callable(get_dimension):
+                dimension = get_dimension()
+                if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension > 0:
+                    return dimension
+
+    probe = embeddings.embed_query("embedding dimension probe")
+    if not probe:
+        raise ConfigurationError("The embedding model returned an empty vector.")
+    return len(probe)
+
+
+def _index_dimension(pinecone: Pinecone, index_name: str) -> int | None:
+    description = pinecone.describe_index(index_name)
+    dimension = (
+        description.get("dimension")
+        if isinstance(description, Mapping)
+        else getattr(description, "dimension", None)
+    )
+    if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension > 0:
+        return dimension
+    return None
+
+
+def _ensure_index_dimension(
+    index_name: str,
+    existing_dimension: int | None,
+    expected_dimension: int,
+) -> None:
+    if existing_dimension is not None and existing_dimension != expected_dimension:
+        raise ConfigurationError(
+            f"Index {index_name!r} uses dimension {existing_dimension}, but the "
+            f"configured embedding model produces {expected_dimension} dimensions."
+        )
+
+
+def _wait_for_index_ready(
+    pinecone: Pinecone,
+    index_name: str,
+    timeout_seconds: float,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        description = pinecone.describe_index(index_name)
+        status = (
+            description.get("status")
+            if isinstance(description, Mapping)
+            else getattr(description, "status", None)
+        )
+        ready = (
+            status.get("ready") if isinstance(status, Mapping) else getattr(status, "ready", None)
+        )
+        if ready is True:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Pinecone index {index_name!r} did not become ready "
+                f"within {timeout_seconds:.0f} seconds."
+            )
+        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
 
 def _wait_for_namespace_vectors(
@@ -155,7 +234,10 @@ def ingest() -> int:
 
     index_name = os.getenv("INDEX_NAME", "agentic-rag-poc")
     namespace = os.getenv("PINECONE_NAMESPACE", "portfolio-documents")
-    documents = load_documents(data_dir)
+    deduplicate_content = os.getenv(
+        "INGEST_DEDUPLICATE_IDENTICAL_CONTENT", "false"
+    ).strip().lower() in {"1", "true", "yes"}
+    documents = load_documents(data_dir, deduplicate_content=deduplicate_content)
     if not documents:
         raise ConfigurationError(f"No supported documents found in DATA_DIR: {data_dir}")
 
@@ -164,6 +246,7 @@ def ingest() -> int:
     )
     chunks = splitter.split_documents(documents)
     embeddings = HuggingFaceEmbeddings(model_name=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"))
+    dimension = _embedding_dimension(embeddings)
     vectors = _make_vectors(chunks, embeddings)
     if not vectors:
         raise ConfigurationError(f"No searchable text was extracted from DATA_DIR: {data_dir}")
@@ -172,10 +255,21 @@ def ingest() -> int:
     if index_name not in pinecone.list_indexes().names():
         pinecone.create_index(
             name=index_name,
-            dimension=384,
+            dimension=dimension,
             metric="cosine",
             spec=ServerlessSpec(cloud="aws", region=os.getenv("PINECONE_REGION", "us-east-1")),
         )
+    else:
+        _ensure_index_dimension(
+            index_name,
+            _index_dimension(pinecone, index_name),
+            dimension,
+        )
+    _wait_for_index_ready(
+        pinecone,
+        index_name,
+        float(os.getenv("INDEX_READY_TIMEOUT_SECONDS", "60")),
+    )
     index = pinecone.Index(index_name)
 
     staging_namespace = f"{namespace}-staging-{uuid.uuid4().hex}"

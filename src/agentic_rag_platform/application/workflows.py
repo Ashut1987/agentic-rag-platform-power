@@ -146,6 +146,10 @@ def _response(
     )
 
 
+def _model_text(response: Any) -> str:
+    return str(getattr(response, "content", response))
+
+
 def _parse_json_object(raw: str, output_name: str) -> dict[str, Any]:
     candidate = raw.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", candidate, re.DOTALL)
@@ -167,6 +171,39 @@ def _validate_payload(model: type[BaseModel], payload: dict[str, Any], name: str
     except ValidationError as error:
         logger.warning("%s output failed schema validation.", name)
         raise TaskExecutionError(f"The model returned an invalid {name} result.") from error
+
+
+def _normalize_source_values(
+    values: dict[str, Any], sources: list[str]
+) -> Optional[dict[str, Optional[str]]]:
+    """Map model-emitted value keys back to the exact requested sources.
+
+    Small local models often suffix keys with a chunk index
+    (``roadmap/initial.txt#0``) or wrap a value in a single-key object.
+    Both forms unambiguously identify the source, so normalize them in
+    Python rather than rejecting an otherwise grounded comparison.
+    """
+    normalized: dict[str, Optional[str]] = {}
+    for source in sources:
+        key = next(
+            (
+                candidate
+                for candidate in values
+                if candidate == source or candidate.startswith(source)
+            ),
+            None,
+        )
+        if key is None:
+            return None
+        value = values[key]
+        if isinstance(value, dict):
+            if len(value) != 1:
+                return None
+            value = next(iter(value.values()))
+        if value is not None and not isinstance(value, str):
+            value = str(value)
+        normalized[source] = value
+    return normalized
 
 
 def render_markdown(result: Any, sources: list[SourceCitation]) -> str:
@@ -198,8 +235,13 @@ def render_markdown(result: Any, sources: list[SourceCitation]) -> str:
     return "\n\n".join(sections)
 
 
-def build_task_registry(agent_system: Any, graph_executor: Any) -> TaskWorkflowRegistry:
+def build_task_registry(
+    agent_system: Any,
+    graph_executor: Any,
+    retrieval_executor: Any = None,
+) -> TaskWorkflowRegistry:
     registry = TaskWorkflowRegistry()
+    retrieval_executor = retrieval_executor or graph_executor
 
     async def retrieve_answer(request: TaskRequest) -> TaskResponse:
         if not isinstance(request, RetrieveAnswerTask):
@@ -225,32 +267,37 @@ def build_task_registry(agent_system: Any, graph_executor: Any) -> TaskWorkflowR
     async def extract(request: TaskRequest) -> TaskResponse:
         if not isinstance(request, ExtractTask):
             raise TypeError("extract workflow received an incompatible request")
-        field_specs = [
-            {"name": item.name, "description": item.description} for item in request.fields
-        ]
-        query = (
-            "Extract the requested fields from the indexed documents. Return only "
-            "one JSON object with a top-level 'values' object containing exactly "
-            "the requested field names. Each value must be a string or null. Use "
-            "null when the evidence does not provide a value; do not infer missing "
-            f"facts. Fields: {json.dumps(field_specs)}. Context for: {request.query}"
-        )
-        state = await graph_executor.ainvoke(
+        state = await retrieval_executor.ainvoke(
             {
-                "query": query,
+                "query": request.query,
                 "document_type": request.document_type,
                 "source": request.source,
                 "loop_count": 0,
             }
         )
         chunks = [] if state.get("rejected") else _chunks(state)
-        if state.get("rejected") or not chunks:
+        if not chunks:
             values = {field.name: None for field in request.fields}
             warnings = ["Insufficient evidence to extract the requested fields."]
         else:
+            field_specs = [
+                {"name": item.name, "description": item.description} for item in request.fields
+            ]
+            context = "\n\n".join(
+                f"[{chunk['source']}#{chunk['chunk_index']}] {chunk['content']}" for chunk in chunks
+            )
+            extraction_prompt = (
+                "Extract the requested fields from the supplied context. Return only "
+                "one JSON object with a top-level 'values' object containing exactly "
+                "the requested field names. Each value must be a string or null. Use "
+                "null when the evidence does not provide a value; do not infer missing "
+                "facts.\n\n"
+                f"Fields: {json.dumps(field_specs)}\n\nContext:\n{context}\n\nJSON:"
+            )
+            model_response = await agent_system.generator_llm.ainvoke(extraction_prompt)
             payload = _validate_payload(
                 _ExtractionPayload,
-                _parse_json_object(state["generation"], "extraction"),
+                _parse_json_object(_model_text(model_response), "extraction"),
                 "extraction",
             )
             expected = {field.name for field in request.fields}
@@ -270,7 +317,7 @@ def build_task_registry(agent_system: Any, graph_executor: Any) -> TaskWorkflowR
             raise TypeError("compare workflow received an incompatible request")
         evidence_by_source: dict[str, list[dict[str, Any]]] = {}
         for source in request.sources:
-            state = await graph_executor.ainvoke(
+            state = await retrieval_executor.ainvoke(
                 {
                     "query": "Find evidence relevant to these comparison criteria: "
                     + "; ".join(request.criteria),
@@ -278,7 +325,7 @@ def build_task_registry(agent_system: Any, graph_executor: Any) -> TaskWorkflowR
                     "loop_count": 0,
                 }
             )
-            evidence_by_source[source] = _chunks(state)
+            evidence_by_source[source] = [] if state.get("rejected") else _chunks(state)
         if any(not chunks for chunks in evidence_by_source.values()):
             raise TaskExecutionError(
                 "No indexed evidence was found for one or more comparison sources.",
@@ -292,28 +339,87 @@ def build_task_registry(agent_system: Any, graph_executor: Any) -> TaskWorkflowR
             )
             for source, chunks in evidence_by_source.items()
         )
+        values_example = json.dumps(
+            {source: "<value this source states, or null>" for source in request.sources}
+        )
         comparison_prompt = (
             "Compare the supplied source evidence using only what it states. Return "
             "only a JSON object with 'summary' and 'comparisons'. Each comparison "
-            "must have 'criterion', 'values' (one string or null for each exact "
-            "source key), and 'analysis'. Include every requested criterion exactly "
-            "once. Do not invent facts.\n\n"
+            "must have 'criterion', 'values', and 'analysis'. 'values' must be a "
+            "JSON object mapping each exact source path to the value that source "
+            f"states for the criterion, or null when it states none. Example: {values_example}. "
+            "Include every requested criterion exactly once. Keep each value and "
+            "analysis concise. Do not invent facts.\n\n"
             f"Sources: {json.dumps(request.sources)}\n"
             f"Criteria: {json.dumps(request.criteria)}\n"
             f"Evidence:\n{context}"
         )
-        model_response = await agent_system.generator_llm.ainvoke(comparison_prompt)
+        # Schema-constrained generation: small local models otherwise tend to
+        # wrap the object in prose or use a string for 'values'. The enum names
+        # the exact source keys; deterministic normalization below handles
+        # servers that ignore propertyNames.
+        comparison_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["summary", "comparisons"],
+            "properties": {
+                "summary": {"type": "string"},
+                "comparisons": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["criterion", "values", "analysis"],
+                        "properties": {
+                            "criterion": {"type": "string"},
+                            "values": {
+                                "type": "object",
+                                "propertyNames": {"enum": list(request.sources)},
+                                "additionalProperties": {"type": ["string", "null"]},
+                            },
+                            "analysis": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        }
+        json_generator = agent_system.generator_llm.bind(
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "comparison",
+                    "strict": True,
+                    "schema": comparison_schema,
+                },
+            }
+        )
+        model_response = await json_generator.ainvoke(comparison_prompt)
         payload = _validate_payload(
             _ComparisonPayload,
-            _parse_json_object(str(model_response.content), "comparison"),
+            _parse_json_object(_model_text(model_response), "comparison"),
             "comparison",
         )
-        if [item.criterion for item in payload.comparisons] != request.criteria:
+        by_criterion = {item.criterion: item for item in payload.comparisons}
+        if set(by_criterion) != set(request.criteria) or len(by_criterion) != len(
+            payload.comparisons
+        ):
             raise TaskExecutionError(
                 "The model returned a comparison with missing or unexpected criteria."
             )
-        if any(set(item.values) != set(request.sources) for item in payload.comparisons):
-            raise TaskExecutionError("The model returned a comparison with unexpected source keys.")
+        normalized_comparisons = []
+        for criterion in request.criteria:
+            item = by_criterion[criterion]
+            normalized_values = _normalize_source_values(item.values, list(request.sources))
+            if normalized_values is None:
+                raise TaskExecutionError(
+                    "The model returned a comparison with unexpected source keys."
+                )
+            normalized_comparisons.append(
+                _ComparisonValue(
+                    criterion=criterion, values=normalized_values, analysis=item.analysis
+                )
+            )
+        payload = _ComparisonPayload(summary=payload.summary, comparisons=normalized_comparisons)
 
         critic_prompt = (
             "Evaluate whether every factual claim in this JSON comparison is "
@@ -324,7 +430,7 @@ def build_task_registry(agent_system: Any, graph_executor: Any) -> TaskWorkflowR
             f"Evidence:\n{context}\n\nComparison:\n{json.dumps(payload.model_dump())}"
         )
         critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
-        verdict = parse_critic_verdict(str(critic_response.content))
+        verdict = parse_critic_verdict(_model_text(critic_response))
         if (
             not verdict["groundedness"]
             or not verdict["relevance"]

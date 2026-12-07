@@ -51,6 +51,8 @@ covering it with tests; it does not create an unbounded autonomous agent.
 | `tests/unit/test_tasks.py` | Task schemas, registry routing, outputs, and staged ingestion tests |
 | `docs/architecture/overview.md` | Runtime flow, repository boundaries, and scale path |
 | `docs/architecture/repository-guide.md` | This file and codebase map |
+| `docs/architecture/remediation-goals.md` | Measurable goals and acceptance criteria for review fixes |
+| `docs/code-review-fix-compose-ui-healthcheck.md` | Review findings and remediation status |
 | `docs/adr/0001-src-layout-and-release.md` | Decision record for package layout and release boundaries |
 | `docs/security/threat-model.md` | Assets, trust boundaries, threats, and mitigations |
 | `docs/runbooks/poc-demo.md` | Build, deploy, verify, and present a local POC |

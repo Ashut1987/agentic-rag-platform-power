@@ -1,8 +1,9 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
@@ -25,6 +26,10 @@ from agentic_rag_platform.domain.tasks import (
 )
 from agentic_rag_platform.ingestion.service import promote_staged_namespace
 from agentic_rag_platform.storage.active_namespace import ActiveNamespaceStore
+from agentic_rag_platform.storage.request_metrics import (
+    initialize_metrics_store,
+    read_dashboard_metrics,
+)
 
 
 class FakeIndex:
@@ -136,11 +141,14 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TaskExecutionError):
             await registry.execute(request)
 
-    async def test_extraction_validates_and_returns_requested_fields(self):
-        class FakeExecutor:
-            async def ainvoke(self, _request):
+    async def test_extraction_uses_user_query_and_one_llm_call(self):
+        class FakeRetrievalExecutor:
+            def __init__(self):
+                self.requests = []
+
+            async def ainvoke(self, request):
+                self.requests.append(request)
                 return {
-                    "generation": '{"values":{"owner":"Ada"}}',
                     "reranked_documents": [
                         {
                             "id": "owner-chunk",
@@ -158,7 +166,16 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 }
 
-        registry = build_task_registry(object(), FakeExecutor())
+        retrieval = FakeRetrievalExecutor()
+        generator = SimpleNamespace(
+            ainvoke=AsyncMock(return_value=SimpleNamespace(content='{"values":{"owner":"Ada"}}'))
+        )
+        critic = SimpleNamespace(ainvoke=AsyncMock())
+        registry = build_task_registry(
+            SimpleNamespace(generator_llm=generator, critic_llm=critic),
+            object(),
+            retrieval,
+        )
         response = await registry.execute(
             ExtractTask(
                 task_type="extract",
@@ -168,9 +185,128 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(response.result.values, {"owner": "Ada"})
+        self.assertEqual(retrieval.requests[0]["query"], "Who owns the project?")
+        generator.ainvoke.assert_awaited_once()
+        critic.ainvoke.assert_not_called()
 
-    async def test_comparison_uses_registered_model_and_critic(self):
-        class FakeExecutor:
+    async def test_extraction_without_evidence_returns_null_values(self):
+        class FakeRetrievalExecutor:
+            async def ainvoke(self, _request):
+                return {"reranked_documents": []}
+
+        generator = SimpleNamespace(ainvoke=AsyncMock())
+        registry = build_task_registry(
+            SimpleNamespace(generator_llm=generator, critic_llm=SimpleNamespace()),
+            object(),
+            FakeRetrievalExecutor(),
+        )
+        response = await registry.execute(
+            ExtractTask(
+                task_type="extract",
+                query="Who owns the project?",
+                fields=[{"name": "owner"}],
+            )
+        )
+
+        self.assertEqual(response.result.values, {"owner": None})
+        self.assertTrue(response.warnings)
+        generator.ainvoke.assert_not_called()
+
+    async def test_comparison_uses_retrieval_only_executor_and_one_model_pass(self):
+        class FakeRetrievalExecutor:
+            def __init__(self):
+                self.requests = []
+
+            async def ainvoke(self, request):
+                self.requests.append(request)
+                source = request["source"]
+                return {
+                    "reranked_documents": [
+                        {
+                            "id": f"{source}-chunk",
+                            "doc_id": source,
+                            "doc_version": "v1",
+                            "source": source,
+                            "title": source,
+                            "document_type": "txt",
+                            "date": "",
+                            "section": "",
+                            "chunk_index": 0,
+                            "content": f"Evidence in {source}.",
+                            "score": 0.9,
+                        }
+                    ]
+                }
+
+        class ExplodingExecutor:
+            async def ainvoke(self, _request):
+                raise AssertionError("The full answer/critic graph must not run.")
+
+        retrieval = FakeRetrievalExecutor()
+
+        class FakeGenerator:
+            def __init__(self):
+                self.bind_calls = []
+                self.ainvoke = AsyncMock(
+                    return_value=SimpleNamespace(
+                        content=(
+                            '{"summary":"The date changed.",'
+                            '"comparisons":[{"criterion":"date",'
+                            '"values":{"old.txt":"June","new.txt":"July"},'
+                            '"analysis":"The date moved from June to July."}]}'
+                        )
+                    )
+                )
+
+            def bind(self, **kwargs):
+                self.bind_calls.append(kwargs)
+                return self
+
+        generator = FakeGenerator()
+        critic = SimpleNamespace(
+            ainvoke=AsyncMock(
+                return_value=SimpleNamespace(
+                    content=(
+                        '{"groundedness":true,"relevance":true,'
+                        '"insufficient_evidence":false,"unsupported_claims":[]}'
+                    )
+                )
+            )
+        )
+        registry = build_task_registry(
+            SimpleNamespace(generator_llm=generator, critic_llm=critic),
+            ExplodingExecutor(),
+            retrieval,
+        )
+        response = await registry.execute(
+            CompareTask(
+                task_type="compare",
+                sources=["old.txt", "new.txt"],
+                criteria=["date"],
+            )
+        )
+
+        self.assertEqual(response.result.comparisons[0].values["new.txt"], "July")
+        self.assertEqual(len(response.sources), 2)
+        self.assertEqual(
+            [request["source"] for request in retrieval.requests],
+            ["old.txt", "new.txt"],
+        )
+        generator.ainvoke.assert_awaited_once()
+        critic.ainvoke.assert_awaited_once()
+        self.assertEqual(len(generator.bind_calls), 1)
+        response_format = generator.bind_calls[0]["response_format"]
+        self.assertEqual(response_format["type"], "json_schema")
+        values_schema = response_format["json_schema"]["schema"]["properties"]["comparisons"][
+            "items"
+        ]["properties"]["values"]
+        self.assertEqual(values_schema["propertyNames"]["enum"], ["old.txt", "new.txt"])
+        prompt = generator.ainvoke.await_args.args[0]
+        self.assertIn('"old.txt": "<value this source states, or null>"', prompt)
+        self.assertIn('"new.txt": "<value this source states, or null>"', prompt)
+
+    async def test_comparison_normalizes_order_and_chunk_suffixed_keys(self):
+        class FakeRetrievalExecutor:
             async def ainvoke(self, request):
                 source = request["source"]
                 return {
@@ -191,18 +327,22 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
                     ]
                 }
 
-        generator = SimpleNamespace(
-            ainvoke=AsyncMock(
-                return_value=SimpleNamespace(
+        class FakeGenerator:
+            def bind(self, **_kwargs):
+                return self
+
+            async def ainvoke(self, _prompt):
+                return SimpleNamespace(
                     content=(
-                        '{"summary":"The date changed.",'
-                        '"comparisons":[{"criterion":"date",'
-                        '"values":{"old.txt":"June","new.txt":"July"},'
-                        '"analysis":"The date moved from June to July."}]}'
+                        '{"summary":"Both changed.",'
+                        '"comparisons":['
+                        '{"criterion":"budget","values":{"old.txt#0":"$100","new.txt#0":"$110"},'
+                        '"analysis":"Budget grew."},'
+                        '{"criterion":"date","values":{"old.txt#0":"June","new.txt#0":"July"},'
+                        '"analysis":"Date moved."}]}'
                     )
                 )
-            )
-        )
+
         critic = SimpleNamespace(
             ainvoke=AsyncMock(
                 return_value=SimpleNamespace(
@@ -214,24 +354,46 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         registry = build_task_registry(
-            SimpleNamespace(generator_llm=generator, critic_llm=critic),
-            FakeExecutor(),
+            SimpleNamespace(generator_llm=FakeGenerator(), critic_llm=critic),
+            object(),
+            FakeRetrievalExecutor(),
         )
+
         response = await registry.execute(
             CompareTask(
                 task_type="compare",
                 sources=["old.txt", "new.txt"],
-                criteria=["date"],
+                criteria=["date", "budget"],
             )
         )
 
-        self.assertEqual(response.result.comparisons[0].values["new.txt"], "July")
-        self.assertEqual(len(response.sources), 2)
-        generator.ainvoke.assert_awaited_once()
-        critic.ainvoke.assert_awaited_once()
+        self.assertEqual(
+            [item.criterion for item in response.result.comparisons], ["date", "budget"]
+        )
+        self.assertEqual(
+            response.result.comparisons[0].values, {"old.txt": "June", "new.txt": "July"}
+        )
+        self.assertEqual(
+            response.result.comparisons[1].values, {"old.txt": "$100", "new.txt": "$110"}
+        )
 
 
 class TaskApiTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.previous_database_path = os.environ.get("TELEMETRY_DB_FILE")
+        os.environ["TELEMETRY_DB_FILE"] = str(
+            Path(self.temporary_directory.name) / "metrics.sqlite3"
+        )
+        initialize_metrics_store()
+
+    def tearDown(self):
+        if self.previous_database_path is None:
+            os.environ.pop("TELEMETRY_DB_FILE", None)
+        else:
+            os.environ["TELEMETRY_DB_FILE"] = self.previous_database_path
+        self.temporary_directory.cleanup()
+
     async def test_task_endpoint_validates_and_returns_registered_result(self):
         class FakeRegistry:
             async def execute(self, request):
@@ -267,7 +429,46 @@ class TaskApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["result"]["answer"], "Supported response.")
+        self.assertRegex(response.headers["X-Request-ID"], r"^[a-f0-9]{32}$")
         self.assertEqual(invalid.status_code, 422)
+        dashboard = read_dashboard_metrics()
+        self.assertEqual(dashboard["summary"]["total_requests"], 2)
+
+    async def test_telemetry_failure_does_not_fail_the_request(self):
+        class FakeRegistry:
+            async def execute(self, request):
+                return TaskResponse(
+                    task_id="task-1",
+                    task_type=request.task_type,
+                    status="completed",
+                    output_format="json",
+                    sources=[],
+                    warnings=[],
+                    artifact_refs=[],
+                    result=RetrieveAnswerResult(
+                        task_type="retrieve_answer",
+                        answer="Supported response.",
+                    ),
+                )
+
+        app.state.task_registry = FakeRegistry()
+        app.state.request_timeout = 5
+        transport = httpx.ASGITransport(app=app)
+        with patch(
+            "agentic_rag_platform.api.record_request",
+            side_effect=RuntimeError("metrics store unavailable"),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/v1/tasks",
+                    json={
+                        "task_type": "retrieve_answer",
+                        "query": "What is supported?",
+                    },
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertRegex(response.headers["X-Request-ID"], r"^[a-f0-9]{32}$")
 
 
 class ActiveNamespaceTests(unittest.TestCase):

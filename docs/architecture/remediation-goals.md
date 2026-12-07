@@ -1,0 +1,145 @@
+# Corrective feedback remediation goals
+
+This document turns the corrective feedback in
+[`code-review-fix-compose-ui-healthcheck.md`](../code-review-fix-compose-ui-healthcheck.md)
+into measurable goals. It is intentionally small: the application stays a
+bootstrap platform with a bounded workflow registry, and new task types are
+added only when a concrete need appears.
+
+## Principles
+
+1. **Measure the change, not the intention.** Every goal has a baseline, a
+   target, and an automated verification.
+2. **Preserve the bootstrap boundary.** Phase 1 does not add autonomous agents,
+   durable job storage, or new task types. It makes the existing three
+   workflows correct and reusable.
+3. **Make future agents additive.** The retrieval-only executor introduced in
+   Phase 1 is the reusable tool future workflows should call instead of running
+   the full answer/critic graph for every task.
+4. **Use proxy metrics where production telemetry is not yet available.**
+   LLM-call counts, timeout coverage, and test outcomes are deterministic and
+   can be measured in CI before runtime dashboards are populated.
+
+## Baseline and target
+
+Baseline values come from the code paths in the reviewed commit. Targets are
+the values Phase 1 must verify in unit tests.
+
+| ID | Change | Metric | Baseline | Target | Verification |
+| --- | --- | --- | --- | --- | --- |
+| H1 | `compare` uses retrieval-only per source | Full answer/critic graph runs per compare request | 2 | 0 | Spy executor asserts the full graph is never called |
+| H1 | `compare` uses retrieval-only per source | LLM calls per compare request (typical first pass) | 6 (2 × generation + 2 × critic + comparison generation + critic) | 2 (comparison generation + critic) | Generator/critic mocks counted by a unit test |
+| H1 | `compare` uses retrieval-only per source | LLM calls per compare request (one rewrite, worst case) | 12 | 2 | The full graph is never invoked, so its rewrite path cannot run |
+| H2 | Timeout budget covers worst case | `REQUEST_TIMEOUT_SECONDS / worst_case_llm_seconds` | 120 / 210 = **0.57** | **≥ 1.0** (default 300 / 210 = **1.43**) | Unit test plus a startup warning when the ratio is below 1.0 |
+| H3 | Extraction uses a retrieval query and dedicated prompt | Retrieval query sent to the embedding/graph layer | Whole extraction instruction | The user's query only | Spy retrieval executor asserts the query |
+| H3 | Extraction uses a retrieval query and dedicated prompt | LLM calls per extract request | 2 (generation + critic) | 1 (extraction generation) | Generator/critic mocks counted by a unit test |
+| H4 | Ingestion keeps distinct source paths | Identical-content, distinct-source compare | `422` | `200` with evidence from both sources | Unit test with two files containing the same text |
+| H4 | Chunk indexes are document-relative | First chunk index of each document | Global sequence; second document may start at N | `0` for every document | `_make_vectors` unit test |
+| H5 | Index dimension follows the model | Mismatched index handling | Hardcoded `384`; no validation | Derived dimension; explicit `ConfigurationError` on mismatch | Unit test for dimension discovery and mismatch |
+| H6 | Index readiness precedes upsert | First upsert after `create_index` | Immediate | After `status.ready == true` | Unit test for the readiness helper |
+| M1 | Telemetry is best-effort | HTTP status when metrics storage fails | `500` | `200`; warning logged | API test with `record_request` patched to raise |
+| M4 | Readiness reports the corpus | `/ready` includes `active_corpus` | Pinecone + model only | Pinecone + model + active corpus | Unit test for the readiness helper |
+| M5 | Query schema is strict | Unknown query field | Silently ignored, `200` | `422` validation error | `QueryRequest` unit test |
+
+## Value added in Phase 1
+
+| Metric | Before | After | Delta |
+| --- | --- | --- | --- |
+| Typical LLM calls per compare request | 6 | 2 | **-66.7%** |
+| Worst-case LLM calls per compare request | 12 | 2 | **-83.3%** |
+| Full answer/critic graph runs per compare request | 2 | 0 | **-100%** |
+| Extraction LLM calls per request | 2 | 1 | **-50%** |
+| Timeout coverage (`timeout / worst case`) | 0.57 | 1.43 | **+151%** |
+| Identical-source comparison | Fails with `422` | Succeeds | **New capability** |
+| Citation chunk indexes | Corpus-global | Document-relative | **Stable, meaningful citations** |
+| Telemetry outage impact | Can fail a successful request | Request succeeds, warning logged | **Availability improvement** |
+
+These are proxy metrics. Once the app has enough production traffic, replace
+them with measured latency, `504` rate, compare success rate, and dashboard
+corpus metrics from the telemetry store.
+
+## Phase 1 scope (this implementation)
+
+Implemented together with this document:
+
+- Retrieval-only graph and registry wiring for `extract` and `compare`.
+- Dedicated extraction prompt; retrieval uses the user's query.
+- Timeout budget check and higher default request timeout.
+- Per-source ingestion (identical content retained unless explicitly
+  deduplicated).
+- Per-document chunk indexes.
+- Embedding-dimension discovery and index-dimension validation.
+- Pinecone index readiness polling before upsert.
+- Best-effort telemetry writes.
+- Active-corpus readiness signal.
+- Strict `QueryRequest` extra-field validation.
+
+## Phase 2 backlog
+
+The remaining findings stay in the review document and are intentionally out of
+scope for the first measurable increment:
+
+- M2/M3: unify chunk/citation metrics and record task critic outcomes.
+- M6: scheduled telemetry pruning and SQL-side recent-request limits.
+- M7: batched `embed_documents()` ingestion.
+- M8: pre-download or lazy-load the embedding model.
+- M9: enforce or simplify workflow-step metadata.
+- M10: authenticate monitoring endpoints before exposing them.
+- L1–L9: UI, logging, Dockerfile, and demo-script polish.
+
+Phase 2 starts only when a concrete need or user request justifies the change.
+Adding a new workflow remains a deliberate act: define the typed contract,
+implement the handler, register it, and cover it with tests.
+
+## How to verify
+
+Run the unit suite:
+
+```powershell
+python -m pytest -q
+```
+
+The Phase 1 goals are covered by:
+
+- `tests/unit/test_tasks.py` — retrieval-only compare/extract behavior, LLM
+  call counts, telemetry failure handling.
+- `tests/unit/test_core.py` — timeout budget, query strictness, ingestion
+  identity, dimension discovery, index readiness, and `/ready` corpus
+  reporting.
+- `tests/unit/test_request_metrics.py` — telemetry aggregation remains intact.
+
+When model telemetry is available, add these dashboard checks:
+
+1. Compare success rate and `504` rate should improve or remain flat.
+2. Average LLM latency per compare request should fall.
+3. No increase in unsupported-claim or critic-rejection rate after removing
+   the generic graph critic from extraction.
+
+## Verification results (2026-12-07)
+
+Measured on the implementation in this change set:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Unit suite | `python -m pytest -q` | **34 passed** |
+| Lint | `ruff check src tests` | **All checks passed** |
+| Security static analysis | `bandit -c pyproject.toml -r src` | **No issues identified** |
+
+The test suite asserts the Phase 1 targets directly:
+
+- `compare` invokes only the retrieval executor and makes exactly one
+  generator call and one critic call; the full answer/critic graph is never
+  invoked.
+- `extract` sends the user's query to retrieval, makes one generator call, and
+  does not invoke the critic.
+- `worst_case_llm_seconds()` returns `210` with the shipped defaults, and the
+  default `REQUEST_TIMEOUT_SECONDS=300` exceeds it.
+- Two sources with identical content are both indexed by default.
+- Chunk indexes restart at `0` for each document.
+- Embedding dimension is discovered and mismatches raise `ConfigurationError`.
+- Index readiness is polled before upsert.
+- A telemetry write failure leaves the HTTP response successful.
+- `/ready` reports `active_corpus` as false when the active namespace has no
+  vectors.
+- `QueryRequest` rejects unknown fields.
+

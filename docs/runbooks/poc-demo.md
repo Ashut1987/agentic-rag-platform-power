@@ -15,17 +15,19 @@ tracking, or a cloud deployment.
   Compose v2.
 - Python 3.11, 3.12, or 3.13 for local tests and command-line development.
 - A Pinecone API key with permission to list/create indexes and upsert/query
-  vectors. The default index is `agentic-rag-poc`, dimension 384, cosine metric,
-  and default region `us-east-1`.
+  vectors. The default index is `agentic-rag-poc`, cosine metric, and default
+  region `us-east-1`. Its dimension is derived from the configured embedding
+  model (384 for the default `all-MiniLM-L6-v2`).
 - An OpenAI-compatible model server reachable from the Docker containers. The
   example below uses `llama-server` on the host. Configure an available model
   file separately; model weights are not included here.
 - Network access on first run to install dependencies and download the
   `all-MiniLM-L6-v2` embedding model.
 
-If using an existing Pinecone index, it must be compatible with the configured
-embedding model's 384-dimensional vectors and cosine metric. Index creation
-requires suitable Pinecone permissions.
+If using an existing Pinecone index, its dimension must match the configured
+embedding model and it must use the cosine metric. The ingestion command
+validates the dimension and waits for a newly created index to become ready
+before uploading vectors. Index creation requires suitable Pinecone permissions.
 
 ## 2. Configure secrets and services
 
@@ -42,6 +44,18 @@ Set `PINECONE_API_KEY` to your own key. For the Compose demo, set
 fallback applies only when this variable is absent). Keep the same model alias
 in `GENERATOR_MODEL` and `CRITIC_MODEL` unless the model server exposes distinct
 aliases. Configure `PINECONE_REGION` if using a region other than `us-east-1`.
+Do not leave the `127.0.0.1` value from `.env.example` when using Compose:
+inside the API container, that address points back to the API container rather
+than to a model server on Windows.
+
+`HF_TOKEN` is not used to access the LLM. The embedding model
+`all-MiniLM-L6-v2` is public, so Hugging Face can download it without a token;
+the unauthenticated-request warning is informational unless you hit Hub rate
+limits. The LLM is a separate service: this POC sends requests to the
+OpenAI-compatible endpoint configured by `LOCAL_MODEL_BASE_URL`, with
+`GENERATOR_MODEL` and `CRITIC_MODEL` selecting the served model alias. The
+default `LOCAL_MODEL_API_KEY` is a local placeholder, not a Hugging Face token.
+The GGUF LLM weights and model server are not bundled with this repository.
 
 Start the model server in a separate PowerShell window. Substitute the path to
 your permitted model file:
