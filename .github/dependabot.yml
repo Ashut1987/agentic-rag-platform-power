@@ -16,3 +16,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # pyproject declares requires-python >=3.11,<3.14; only allow
+    # minor/patch base-image updates until 3.14+ support is tested.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major"]
