@@ -16,6 +16,15 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
         "torch==2.15.0+cpu" \
     && python -m pip install --no-cache-dir -r requirements.txt
 
+# Apply Debian security updates and patched build-time packages so the
+# scanned image carries no fixed HIGH/CRITICAL vulnerabilities from the
+# base layer (openssl, setuptools, wheel, jaraco.context CVEs).
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir --upgrade \
+        "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0"
+
 COPY pyproject.toml README.md ./
 COPY src ./src
 
