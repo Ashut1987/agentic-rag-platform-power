@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75,<81", "wheel>=0.44,<1"]
+requires = ["setuptools>=75,<85", "wheel>=0.44,<1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -17,7 +17,7 @@ dev = [
   "detect-secrets>=1.5,<2",
   "pip-audit>=2.7,<3",
   "pre-commit>=4,<5",
-  "pytest>=8,<9",
+  "pytest>=8,<10",
   "ruff>=0.11,<1",
 ]
 
