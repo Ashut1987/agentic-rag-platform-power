@@ -479,7 +479,7 @@ class TaskApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_monitoring_requires_api_key_when_configured(self):
         transport = httpx.ASGITransport(app=app)
-        with patch.dict(os.environ, {"MONITORING_API_KEY": "test-secret"}):
+        with patch.dict(os.environ, {"MONITORING_API_KEY": "test-secret"}):  # pragma: allowlist secret
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 unauthorized = await client.get("/api/v1/monitoring/summary")
                 authorized = await client.get(
