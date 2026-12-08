@@ -9,12 +9,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from langchain_core.prompts import PromptTemplate
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from pinecone import Pinecone
 
+from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..storage.active_namespace import ActiveNamespaceStore
+from .embeddings import LazyHuggingFaceEmbeddings
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -97,6 +98,34 @@ def _local_health_url(base_url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path + "/health", "", ""))
 
 
+def _trace_node(name: str, fn):
+    """Wrap a graph node so each execution is a span with result signals."""
+
+    async def wrapped(state):
+        with trace_span(f"graph.{name}", {"graph.node": name}) as span:
+            result = await fn(state)
+            observed: dict = {}
+            if "retrieved_documents" in result:
+                observed["retrieval.count"] = len(result["retrieved_documents"])
+            if "reranked_documents" in result:
+                observed["retrieval.reranked_count"] = len(result["reranked_documents"])
+            if "rejected" in result:
+                observed["critic.rejected"] = bool(result["rejected"])
+            if "critic_verdict" in result:
+                verdict = result["critic_verdict"]
+                observed["critic.groundedness"] = bool(verdict.get("groundedness"))
+                observed["critic.relevance"] = bool(verdict.get("relevance"))
+                observed["critic.insufficient_evidence"] = bool(
+                    verdict.get("insufficient_evidence")
+                )
+            if "loop_count" in result:
+                observed["graph.loop_count"] = int(result["loop_count"])
+            set_attributes(span, observed)
+            return result
+
+    return wrapped
+
+
 class ProductionAgentGraph:
     def __init__(self) -> None:
         pinecone_api_key = os.getenv("PINECONE_API_KEY")
@@ -111,7 +140,8 @@ class ProductionAgentGraph:
         self.local_model_base_url = os.getenv(
             "LOCAL_MODEL_BASE_URL", "http://127.0.0.1:11435/v1"
         ).rstrip("/")
-        self.embeddings = HuggingFaceEmbeddings(
+        # Lazy: the model downloads/loads on first embed call, not at startup.
+        self.embeddings = LazyHuggingFaceEmbeddings(
             model_name=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
         )
         self.pinecone = Pinecone(api_key=pinecone_api_key)
@@ -199,7 +229,10 @@ class ProductionAgentGraph:
         return {"retrieved_documents": ordered_chunks}
 
     async def rerank_node(self, state: GraphState) -> Dict[str, Any]:
-        query_terms = set(re.findall(r"\w+", state["query"].lower()))
+        # Lexical reranking must follow the (possibly rewritten) query that
+        # produced these candidates, not the original user query.
+        active_query = state["sub_queries"][-1] if state.get("sub_queries") else state["query"]
+        query_terms = set(re.findall(r"\w+", active_query.lower()))
         ranked_chunks = []
         for chunk in state.get("retrieved_documents", []):
             content_terms = set(re.findall(r"\w+", chunk["content"].lower()))
@@ -218,9 +251,16 @@ class ProductionAgentGraph:
             "does not contain the answer, say that there is insufficient evidence.\n\n"
             "Context:\n{context}\n\nQuestion: {question}\n\nAnswer:"
         )
-        response = await (prompt | self.generator_llm).ainvoke(
-            {"context": context, "question": state["query"]}
-        )
+        with trace_span("llm.generate", {"llm.operation": "generate"}) as span:
+            response = await (prompt | self.generator_llm).ainvoke(
+                {"context": context, "question": state["query"]}
+            )
+            record_llm_usage(
+                span,
+                response,
+                prompt_text=prompt.format(context=context, question=state["query"]),
+                operation="generate",
+            )
         return {"generation": str(response.content)}
 
     async def critic_node(self, state: GraphState) -> Dict[str, Any]:
@@ -241,13 +281,18 @@ class ProductionAgentGraph:
             "context cannot support a reliable answer.\n\n"
             "Context:\n{context}\n\nQuestion: {question}\n\nDraft:\n{generation}\n\nJSON:"
         )
-        response = await (prompt | self.critic_llm).ainvoke(
-            {
-                "context": context,
-                "question": state["query"],
-                "generation": state["generation"],
-            }
+        prompt_text = prompt.format(
+            context=context, question=state["query"], generation=state["generation"]
         )
+        with trace_span("llm.critic", {"llm.operation": "critic"}) as span:
+            response = await (prompt | self.critic_llm).ainvoke(
+                {
+                    "context": context,
+                    "question": state["query"],
+                    "generation": state["generation"],
+                }
+            )
+            record_llm_usage(span, response, prompt_text=prompt_text, operation="critic")
         verdict = parse_critic_verdict(str(response.content))
         return {"critic_verdict": verdict}
 
@@ -275,14 +320,22 @@ class ProductionAgentGraph:
             "Unsupported claims: {unsupported_claims}\nRewritten query:"
         )
         verdict = state.get("critic_verdict", {})
-        response = await (prompt | self.generator_llm).ainvoke(
-            {
-                "question": state["query"],
-                "generation": state.get("generation", ""),
-                "context": context,
-                "unsupported_claims": json.dumps(verdict.get("unsupported_claims", [])),
-            }
+        prompt_text = prompt.format(
+            question=state["query"],
+            generation=state.get("generation", ""),
+            context=context,
+            unsupported_claims=json.dumps(verdict.get("unsupported_claims", [])),
         )
+        with trace_span("llm.rewrite", {"llm.operation": "rewrite"}) as span:
+            response = await (prompt | self.generator_llm).ainvoke(
+                {
+                    "question": state["query"],
+                    "generation": state.get("generation", ""),
+                    "context": context,
+                    "unsupported_claims": json.dumps(verdict.get("unsupported_claims", [])),
+                }
+            )
+            record_llm_usage(span, response, prompt_text=prompt_text, operation="rewrite")
         rewritten_query = str(response.content).strip()
         if not rewritten_query or rewritten_query.casefold() == state["query"].casefold():
             evidence_gap = " ".join(verdict.get("unsupported_claims", []))
@@ -356,6 +409,11 @@ class ProductionAgentGraph:
                 )
                 return False
 
+        def check_embeddings() -> bool:
+            # Lazy embeddings are available if configured; the model itself
+            # loads on first use, so readiness does not force the load.
+            return getattr(self, "embeddings", None) is not None
+
         pinecone_ready, model_ready, corpus_ready = await asyncio.gather(
             check_pinecone(), check_model(), check_active_corpus()
         )
@@ -363,15 +421,16 @@ class ProductionAgentGraph:
             "pinecone": pinecone_ready,
             "local_model": model_ready,
             "active_corpus": corpus_ready,
+            "embeddings": check_embeddings(),
         }
 
     def build_retrieval_graph(self):
         """Build the retrieval/rerank-only graph used by non-answer workflows."""
 
         workflow = StateGraph(GraphState)
-        workflow.add_node("intent_routing", self.intent_routing_node)
-        workflow.add_node("retrieval", self.retrieval_node)
-        workflow.add_node("rerank", self.rerank_node)
+        workflow.add_node("intent_routing", _trace_node("intent_routing", self.intent_routing_node))
+        workflow.add_node("retrieval", _trace_node("retrieval", self.retrieval_node))
+        workflow.add_node("rerank", _trace_node("rerank", self.rerank_node))
 
         workflow.set_entry_point("intent_routing")
         workflow.add_edge("intent_routing", "retrieval")
@@ -381,13 +440,13 @@ class ProductionAgentGraph:
 
     def build_graph(self):
         workflow = StateGraph(GraphState)
-        workflow.add_node("intent_routing", self.intent_routing_node)
-        workflow.add_node("retrieval", self.retrieval_node)
-        workflow.add_node("rerank", self.rerank_node)
-        workflow.add_node("generator", self.generation_node)
-        workflow.add_node("critic", self.critic_node)
-        workflow.add_node("rewrite", self.rewrite_node)
-        workflow.add_node("reject", self.reject_node)
+        workflow.add_node("intent_routing", _trace_node("intent_routing", self.intent_routing_node))
+        workflow.add_node("retrieval", _trace_node("retrieval", self.retrieval_node))
+        workflow.add_node("rerank", _trace_node("rerank", self.rerank_node))
+        workflow.add_node("generator", _trace_node("generator", self.generation_node))
+        workflow.add_node("critic", _trace_node("critic", self.critic_node))
+        workflow.add_node("rewrite", _trace_node("rewrite", self.rewrite_node))
+        workflow.add_node("reject", _trace_node("reject", self.reject_node))
 
         workflow.set_entry_point("intent_routing")
         workflow.add_edge("intent_routing", "retrieval")

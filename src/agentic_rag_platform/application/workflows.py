@@ -20,6 +20,7 @@ from ..domain.tasks import (
     TaskRequest,
     TaskResponse,
 )
+from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..retrieval.graph import parse_critic_verdict
 
 logger = logging.getLogger(__name__)
@@ -32,9 +33,20 @@ class WorkflowMode(str, Enum):
 
 
 class TaskExecutionError(RuntimeError):
-    def __init__(self, message: str, status_code: int = 502) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 502,
+        *,
+        retrieved_chunk_count: Optional[int] = None,
+        critic_passed: Optional[bool] = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        # Telemetry signals for failed tasks (M2/M3), recorded by the API
+        # layer from the exception when no TaskResponse is produced.
+        self.retrieved_chunk_count = retrieved_chunk_count
+        self.critic_passed = critic_passed
 
 
 TaskHandler = Callable[[TaskRequest], Awaitable[TaskResponse]]
@@ -69,13 +81,44 @@ class TaskWorkflowRegistry:
             raise ValueError(f"Workflow already registered: {task_type}")
         if not steps:
             raise ValueError("A workflow must declare at least one execution step.")
+        # Declaration integrity (M9): steps are the declared phases of the
+        # workflow. The registry enforces that declarations are well-formed
+        # and that the registration mode matches the modes the steps imply;
+        # internal graph-node execution is not step-instrumented.
+        names = [step.name.strip() for step in steps]
+        if any(not name for name in names):
+            raise ValueError("Workflow step names must not be blank.")
+        if len(set(names)) != len(names):
+            raise ValueError("Workflow step names must be unique.")
+        step_modes = {step.mode for step in steps}
+        if step_modes == {WorkflowMode.FUNCTION_ONLY}:
+            derived_mode = WorkflowMode.FUNCTION_ONLY
+        elif step_modes == {WorkflowMode.LLM_ONLY}:
+            derived_mode = WorkflowMode.LLM_ONLY
+        else:
+            derived_mode = WorkflowMode.HYBRID
+        if mode != derived_mode:
+            raise ValueError(
+                f"Workflow mode {mode.value} does not match declared steps "
+                f"(derived: {derived_mode.value})."
+            )
         self._workflows[task_type] = WorkflowRegistration(task_type, mode, handler, steps)
 
     async def execute(self, request: TaskRequest) -> TaskResponse:
         registration = self._workflows.get(request.task_type)
         if registration is None:
             raise TaskExecutionError("The requested task type is not registered.", 422)
-        return await registration.handler(request)
+        with trace_span("workflow.execute", {"task.type": request.task_type}) as span:
+            response = await registration.handler(request)
+            set_attributes(
+                span,
+                {
+                    "task.retrieved_chunk_count": response.retrieved_chunk_count,
+                    "task.citation_count": len(response.sources),
+                    "task.critic_passed": response.critic_passed,
+                },
+            )
+            return response
 
     def registrations(self) -> tuple[WorkflowRegistration, ...]:
         return tuple(self._workflows.values())
@@ -129,6 +172,8 @@ def _response(
     result: Any,
     sources: list[SourceCitation],
     warnings: Optional[list[str]] = None,
+    retrieved_chunk_count: Optional[int] = None,
+    critic_passed: Optional[bool] = None,
 ) -> TaskResponse:
     rendered_output = (
         render_markdown(result, sources) if request.output_format == "markdown" else None
@@ -138,6 +183,8 @@ def _response(
         task_type=request.task_type,
         status="completed",
         output_format=request.output_format,
+        retrieved_chunk_count=retrieved_chunk_count,
+        critic_passed=critic_passed,
         sources=sources,
         warnings=warnings or [],
         artifact_refs=[],
@@ -217,7 +264,12 @@ def render_markdown(result: Any, sources: list[SourceCitation]) -> str:
         )
     elif isinstance(result, CompareResult):
         sections = ["# Comparison", result.summary]
-        sections.extend(f"- **{item.criterion}:** {item.analysis}" for item in result.comparisons)
+        for item in result.comparisons:
+            sections.append(f"- **{item.criterion}:** {item.analysis}")
+            sections.extend(
+                f"  - {source}: {value if value is not None else 'Not found'}"
+                for source, value in item.values.items()
+            )
     else:
         raise TypeError(f"Unsupported task result type: {type(result).__name__}")
 
@@ -254,6 +306,7 @@ def build_task_registry(
                 "loop_count": 0,
             }
         )
+        retrieved_chunk_count = len(_chunks(state))
         chunks = [] if state.get("rejected") else _chunks(state)
         return _response(
             request,
@@ -262,6 +315,8 @@ def build_task_registry(
                 answer=state["generation"],
             ),
             _citations(chunks),
+            retrieved_chunk_count=retrieved_chunk_count,
+            critic_passed=not bool(state.get("rejected")),
         )
 
     async def extract(request: TaskRequest) -> TaskResponse:
@@ -275,6 +330,7 @@ def build_task_registry(
                 "loop_count": 0,
             }
         )
+        retrieved_chunk_count = len(_chunks(state))
         chunks = [] if state.get("rejected") else _chunks(state)
         if not chunks:
             values = {field.name: None for field in request.fields}
@@ -294,7 +350,11 @@ def build_task_registry(
                 "facts.\n\n"
                 f"Fields: {json.dumps(field_specs)}\n\nContext:\n{context}\n\nJSON:"
             )
-            model_response = await agent_system.generator_llm.ainvoke(extraction_prompt)
+            with trace_span("llm.extract", {"llm.operation": "extract"}) as span:
+                model_response = await agent_system.generator_llm.ainvoke(extraction_prompt)
+                record_llm_usage(
+                    span, model_response, prompt_text=extraction_prompt, operation="extract"
+                )
             payload = _validate_payload(
                 _ExtractionPayload,
                 _parse_json_object(_model_text(model_response), "extraction"),
@@ -310,6 +370,7 @@ def build_task_registry(
             ExtractResult(task_type="extract", values=values),
             _citations(chunks),
             warnings,
+            retrieved_chunk_count=retrieved_chunk_count,
         )
 
     async def compare(request: TaskRequest) -> TaskResponse:
@@ -326,10 +387,12 @@ def build_task_registry(
                 }
             )
             evidence_by_source[source] = [] if state.get("rejected") else _chunks(state)
+        retrieved_chunk_count = sum(len(chunks) for chunks in evidence_by_source.values())
         if any(not chunks for chunks in evidence_by_source.values()):
             raise TaskExecutionError(
                 "No indexed evidence was found for one or more comparison sources.",
                 422,
+                retrieved_chunk_count=retrieved_chunk_count,
             )
 
         context = "\n\n".join(
@@ -393,7 +456,11 @@ def build_task_registry(
                 },
             }
         )
-        model_response = await json_generator.ainvoke(comparison_prompt)
+        with trace_span("llm.compare", {"llm.operation": "compare"}) as span:
+            model_response = await json_generator.ainvoke(comparison_prompt)
+            record_llm_usage(
+                span, model_response, prompt_text=comparison_prompt, operation="compare"
+            )
         payload = _validate_payload(
             _ComparisonPayload,
             _parse_json_object(_model_text(model_response), "comparison"),
@@ -429,14 +496,21 @@ def build_task_registry(
             f"Criteria: {json.dumps(request.criteria)}\n"
             f"Evidence:\n{context}\n\nComparison:\n{json.dumps(payload.model_dump())}"
         )
-        critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
+        with trace_span("llm.critic", {"llm.operation": "critic"}) as span:
+            critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
+            record_llm_usage(span, critic_response, prompt_text=critic_prompt, operation="critic")
         verdict = parse_critic_verdict(_model_text(critic_response))
-        if (
-            not verdict["groundedness"]
-            or not verdict["relevance"]
-            or verdict["insufficient_evidence"]
-        ):
-            raise TaskExecutionError("The comparison did not pass the evidence quality check.")
+        critic_passed = bool(
+            verdict["groundedness"]
+            and verdict["relevance"]
+            and not verdict["insufficient_evidence"]
+        )
+        if not critic_passed:
+            raise TaskExecutionError(
+                "The comparison did not pass the evidence quality check.",
+                retrieved_chunk_count=retrieved_chunk_count,
+                critic_passed=False,
+            )
 
         all_chunks = [chunk for chunks in evidence_by_source.values() for chunk in chunks]
         result = CompareResult(
@@ -444,7 +518,13 @@ def build_task_registry(
             summary=payload.summary,
             comparisons=[ComparisonFinding(**item.model_dump()) for item in payload.comparisons],
         )
-        return _response(request, result, _citations(all_chunks))
+        return _response(
+            request,
+            result,
+            _citations(all_chunks),
+            retrieved_chunk_count=retrieved_chunk_count,
+            critic_passed=critic_passed,
+        )
 
     registry.register(
         "retrieve_answer",

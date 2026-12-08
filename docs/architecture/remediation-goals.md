@@ -74,22 +74,48 @@ Implemented together with this document:
 - Active-corpus readiness signal.
 - Strict `QueryRequest` extra-field validation.
 
-## Phase 2 backlog
+## Phase 2 (completed 2026-12-08)
 
-The remaining findings stay in the review document and are intentionally out of
-scope for the first measurable increment:
+The remaining review findings were implemented on `feature/phase2-backlog`:
 
-- M2/M3: unify chunk/citation metrics and record task critic outcomes.
-- M6: scheduled telemetry pruning and SQL-side recent-request limits.
-- M7: batched `embed_documents()` ingestion.
-- M8: pre-download or lazy-load the embedding model.
-- M9: enforce or simplify workflow-step metadata.
-- M10: authenticate monitoring endpoints before exposing them.
-- L1–L9: UI, logging, Dockerfile, and demo-script polish.
+- M2/M3: `retrieved_chunk_count` (pre-dedup) and `critic_passed` are
+  recorded consistently across the query and task routes; task handlers
+  report both signals (critic outcomes included, failures included via
+  `TaskExecutionError` telemetry attributes).
+- M6: telemetry pruning runs at startup and on a scheduled loop
+  (`TELEMETRY_PRUNE_INTERVAL_SECONDS`, default daily); dashboard
+  aggregates and recent requests are computed with SQL
+  aggregation + `LIMIT` instead of fetching every row.
+- M7: ingestion batches through `embed_documents()` (with a per-chunk
+  fallback for providers without a batch method).
+- M8: the embedding model lazy-loads on first use
+  (`LazyHuggingFaceEmbeddings`), so API startup no longer downloads or
+  loads it; `/ready` reports `embeddings` availability.
+- M9: workflow-step declarations are integrity-enforced at registration
+  (unique non-blank step names; registration mode must match the mode
+  derived from declared steps). Internal graph-node execution is not
+  step-instrumented; steps remain declared phases.
+- M10: monitoring endpoints require `X-API-Key` when
+  `MONITORING_API_KEY` is configured (constant-time comparison; a startup
+  warning is logged when unset). The UI sends the key when configured.
+- Distributed tracing: OpenTelemetry spans cover HTTP/task entry points,
+  workflow execution, every LangGraph node, and each LLM call with token
+  usage and model attributes. Export is opt-in via
+  `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g. a local collector, Phoenix, or
+  LangSmith's OTLP endpoint); prompt/response payloads are captured only
+  when `TRACE_LLM_PAYLOADS=true` (truncated), preserving the
+  metadata-only default.
+- L1–L9: UI title/subtitle/placeholder are environment-configurable and
+  the UI loads `.env`; any unrated assistant answer can be rated;
+  `start-demo.ps1` stops a llama-server it started on failure paths;
+  the Dockerfile healthcheck honors `API_PORT`; compare Markdown renders
+  per-source values; lexical reranking follows the rewritten query;
+  log records carry the contextual `request_id`; `MONITORING_API_URL`
+  and the new keys are documented in `.env.example`.
 
-Phase 2 starts only when a concrete need or user request justifies the change.
 Adding a new workflow remains a deliberate act: define the typed contract,
-implement the handler, register it, and cover it with tests.
+implement the handler, register it (mode-consistent steps), and cover it
+with tests.
 
 ## How to verify
 
@@ -142,4 +168,21 @@ The test suite asserts the Phase 1 targets directly:
 - `/ready` reports `active_corpus` as false when the active namespace has no
   vectors.
 - `QueryRequest` rejects unknown fields.
+
+## Verification results (Phase 2, 2026-12-08)
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Unit suite | `python -m pytest -q` | **43 passed** |
+| Lint | `ruff check src tests` | **All checks passed** |
+| Format | `ruff format --check src tests` | **20 files already formatted** |
+| Security static analysis | `bandit -c pyproject.toml -r src` | **Exit 0, no issues** |
+
+Phase 2 coverage additions: task telemetry signals
+(`retrieved_chunk_count`/`critic_passed` on responses and failures),
+SQL-side recent-request limiting and scheduled pruning, batched
+embedding with fallback, lazy embedding construction (loads once on
+first use), rewritten-query reranking, workflow declaration validation
+(duplicate/blank steps, mode mismatch), monitoring API-key enforcement,
+and request-ID log correlation.
 

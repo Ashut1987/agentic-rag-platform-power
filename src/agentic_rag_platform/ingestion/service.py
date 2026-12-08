@@ -4,16 +4,16 @@ import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Iterable, List
+from typing import Any, Iterable, List
 
 import docx2txt
 import pypdf
 from dotenv import load_dotenv
 from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pinecone import Pinecone, ServerlessSpec
 
+from ..retrieval.embeddings import LazyHuggingFaceEmbeddings
 from ..storage.active_namespace import ActiveNamespaceStore
 
 load_dotenv()
@@ -75,10 +75,25 @@ def _vector_id(doc_id: str, doc_version: str, chunk_index: int, content: str) ->
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-def _make_vectors(chunks: Iterable[Document], embeddings: HuggingFaceEmbeddings) -> List[dict]:
+def _make_vectors(chunks: Iterable[Document], embeddings: Any) -> List[dict]:
+    documents = list(chunks)
+    contents = [doc.page_content for doc in documents]
+    # Batch embedding (M7): one embed_documents call for the whole corpus
+    # instead of one embed_query per chunk. Fakes/providers without the
+    # batch method fall back to per-chunk queries.
+    embed_documents = getattr(embeddings, "embed_documents", None)
+    if callable(embed_documents):
+        values = embed_documents(contents)
+    else:
+        values = [embeddings.embed_query(content) for content in contents]
+    if len(values) != len(documents):
+        raise ConfigurationError(
+            f"Embedding model returned {len(values)} vectors for {len(documents)} chunks."
+        )
+
     vectors = []
     chunk_indexes: dict[str, int] = {}
-    for doc in chunks:
+    for doc, embedding_values in zip(documents, values):
         metadata = doc.metadata
         content = doc.page_content
         document_key = f"{metadata['doc_id']}:{metadata['doc_version']}"
@@ -92,7 +107,7 @@ def _make_vectors(chunks: Iterable[Document], embeddings: HuggingFaceEmbeddings)
                     chunk_index,
                     content,
                 ),
-                "values": embeddings.embed_query(content),
+                "values": embedding_values,
                 "metadata": {
                     "source": metadata["source"],
                     "title": metadata["title"],
@@ -109,7 +124,7 @@ def _make_vectors(chunks: Iterable[Document], embeddings: HuggingFaceEmbeddings)
     return vectors
 
 
-def _embedding_dimension(embeddings: HuggingFaceEmbeddings) -> int:
+def _embedding_dimension(embeddings: Any) -> int:
     # langchain-huggingface stores the SentenceTransformer on `_client`; keep
     # `client` as a fallback for versions that expose it publicly. Sentence
     # Transformers 6 renamed the dimension accessor.
@@ -245,7 +260,9 @@ def ingest() -> int:
         chunk_size=1000, chunk_overlap=200, length_function=len
     )
     chunks = splitter.split_documents(documents)
-    embeddings = HuggingFaceEmbeddings(model_name=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"))
+    embeddings = LazyHuggingFaceEmbeddings(
+        model_name=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+    )
     dimension = _embedding_dimension(embeddings)
     vectors = _make_vectors(chunks, embeddings)
     if not vectors:

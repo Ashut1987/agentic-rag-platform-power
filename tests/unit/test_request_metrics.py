@@ -6,6 +6,7 @@ from pathlib import Path
 
 from agentic_rag_platform.storage.request_metrics import (
     initialize_metrics_store,
+    prune_metrics,
     read_dashboard_metrics,
     record_rating,
     record_request,
@@ -60,6 +61,43 @@ class RequestMetricsTests(unittest.TestCase):
             columns = {row[1] for row in connection.execute("PRAGMA table_info(request_metrics)")}
         self.assertNotIn("prompt", columns)
         self.assertNotIn("response", columns)
+
+    def test_recent_requests_limit_applies_in_the_query(self):
+        for index in range(8):
+            record_request(
+                f"request-{index}",
+                "POST",
+                "/api/v1/query",
+                200,
+                10.0,
+                path=self.database_path,
+            )
+
+        dashboard = read_dashboard_metrics(limit=3, path=self.database_path)
+
+        self.assertEqual(dashboard["summary"]["total_requests"], 8)
+        self.assertEqual(len(dashboard["recent_requests"]), 3)
+
+    def test_prune_removes_rows_older_than_retention(self):
+        record_request(
+            "old-request",
+            "POST",
+            "/api/v1/query",
+            200,
+            10.0,
+            path=self.database_path,
+        )
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute(
+                "UPDATE request_metrics SET occurred_at = '2020-01-01T00:00:00+00:00' "
+                "WHERE request_id = 'old-request'"
+            )
+            connection.commit()
+
+        self.assertEqual(prune_metrics(path=self.database_path), 1)
+        self.assertEqual(
+            read_dashboard_metrics(path=self.database_path)["summary"]["total_requests"], 0
+        )
 
     def test_rating_only_applies_to_a_recorded_chat_query(self):
         record_request(
