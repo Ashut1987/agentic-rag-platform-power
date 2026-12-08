@@ -98,6 +98,13 @@ The remaining review findings were implemented on `feature/phase2-backlog`:
 - M10: monitoring endpoints require `X-API-Key` when
   `MONITORING_API_KEY` is configured (constant-time comparison; a startup
   warning is logged when unset). The UI sends the key when configured.
+- Distributed tracing: OpenTelemetry spans cover HTTP/task entry points,
+  workflow execution, every LangGraph node, and each LLM call with token
+  usage and model attributes. Export is opt-in via
+  `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g. a local collector, Phoenix, or
+  LangSmith's OTLP endpoint); prompt/response payloads are captured only
+  when `TRACE_LLM_PAYLOADS=true` (truncated), preserving the
+  metadata-only default.
 - L1–L9: UI title/subtitle/placeholder are environment-configurable and
   the UI loads `.env`; any unrated assistant answer can be rated;
   `start-demo.ps1` stops a llama-server it started on failure paths;

@@ -20,6 +20,7 @@ from ..domain.tasks import (
     TaskRequest,
     TaskResponse,
 )
+from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..retrieval.graph import parse_critic_verdict
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,17 @@ class TaskWorkflowRegistry:
         registration = self._workflows.get(request.task_type)
         if registration is None:
             raise TaskExecutionError("The requested task type is not registered.", 422)
-        return await registration.handler(request)
+        with trace_span("workflow.execute", {"task.type": request.task_type}) as span:
+            response = await registration.handler(request)
+            set_attributes(
+                span,
+                {
+                    "task.retrieved_chunk_count": response.retrieved_chunk_count,
+                    "task.citation_count": len(response.sources),
+                    "task.critic_passed": response.critic_passed,
+                },
+            )
+            return response
 
     def registrations(self) -> tuple[WorkflowRegistration, ...]:
         return tuple(self._workflows.values())
@@ -339,7 +350,11 @@ def build_task_registry(
                 "facts.\n\n"
                 f"Fields: {json.dumps(field_specs)}\n\nContext:\n{context}\n\nJSON:"
             )
-            model_response = await agent_system.generator_llm.ainvoke(extraction_prompt)
+            with trace_span("llm.extract", {"llm.operation": "extract"}) as span:
+                model_response = await agent_system.generator_llm.ainvoke(extraction_prompt)
+                record_llm_usage(
+                    span, model_response, prompt_text=extraction_prompt, operation="extract"
+                )
             payload = _validate_payload(
                 _ExtractionPayload,
                 _parse_json_object(_model_text(model_response), "extraction"),
@@ -441,7 +456,11 @@ def build_task_registry(
                 },
             }
         )
-        model_response = await json_generator.ainvoke(comparison_prompt)
+        with trace_span("llm.compare", {"llm.operation": "compare"}) as span:
+            model_response = await json_generator.ainvoke(comparison_prompt)
+            record_llm_usage(
+                span, model_response, prompt_text=comparison_prompt, operation="compare"
+            )
         payload = _validate_payload(
             _ComparisonPayload,
             _parse_json_object(_model_text(model_response), "comparison"),
@@ -477,7 +496,9 @@ def build_task_registry(
             f"Criteria: {json.dumps(request.criteria)}\n"
             f"Evidence:\n{context}\n\nComparison:\n{json.dumps(payload.model_dump())}"
         )
-        critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
+        with trace_span("llm.critic", {"llm.operation": "critic"}) as span:
+            critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
+            record_llm_usage(span, critic_response, prompt_text=critic_prompt, operation="critic")
         verdict = parse_critic_verdict(_model_text(critic_response))
         critic_passed = bool(
             verdict["groundedness"]

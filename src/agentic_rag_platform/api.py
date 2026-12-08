@@ -20,6 +20,7 @@ from .domain.tasks import (
     TaskRequest,
     TaskResponse,
 )
+from .observability.tracing import init_tracing, trace_span
 from .retrieval.graph import ProductionAgentGraph
 from .storage.request_metrics import (
     initialize_metrics_store,
@@ -67,6 +68,7 @@ async def _prune_loop() -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     initialize_metrics_store()
+    init_tracing()
     graph = ProductionAgentGraph()
     application.state.agent_executor = graph.build_graph()
     application.state.retrieval_executor = graph.build_retrieval_graph()
@@ -242,17 +244,24 @@ async def readiness(request: Request):
 @app.post("/api/v1/query", response_model=QueryResponse)
 async def query_agent_endpoint(request: QueryRequest, http_request: Request):
     try:
-        final_state = await asyncio.wait_for(
-            http_request.app.state.agent_executor.ainvoke(
-                {
-                    "query": request.query,
-                    "document_type": request.document_type,
-                    "source": request.source,
-                    "loop_count": 0,
-                }
-            ),
-            timeout=http_request.app.state.request_timeout,
-        )
+        with trace_span(
+            "query.execute",
+            {
+                "request.id": getattr(http_request.state, "request_id", None),
+                "http.route": "/api/v1/query",
+            },
+        ):
+            final_state = await asyncio.wait_for(
+                http_request.app.state.agent_executor.ainvoke(
+                    {
+                        "query": request.query,
+                        "document_type": request.document_type,
+                        "source": request.source,
+                        "loop_count": 0,
+                    }
+                ),
+                timeout=http_request.app.state.request_timeout,
+            )
     except asyncio.TimeoutError:
         raise HTTPException(
             status_code=504, detail="The request exceeded the processing time limit."
@@ -321,10 +330,18 @@ def submit_feedback(request: FeedbackRequest):
 async def execute_task_endpoint(request: TaskRequest, http_request: Request):
     http_request.state.task_type = request.task_type
     try:
-        response = await asyncio.wait_for(
-            http_request.app.state.task_registry.execute(request),
-            timeout=http_request.app.state.request_timeout,
-        )
+        with trace_span(
+            "task.execute",
+            {
+                "request.id": getattr(http_request.state, "request_id", None),
+                "task.type": request.task_type,
+                "http.route": "/api/v1/tasks",
+            },
+        ):
+            response = await asyncio.wait_for(
+                http_request.app.state.task_registry.execute(request),
+                timeout=http_request.app.state.request_timeout,
+            )
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="The task exceeded the processing time limit.")
     except TaskExecutionError as error:
