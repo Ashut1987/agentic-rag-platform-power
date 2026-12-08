@@ -37,12 +37,12 @@ class FakeIndex:
     def __init__(self, vector_count):
         self.vector_count = vector_count
 
-    def describe_index_stats(self):
-        return SimpleNamespace(
-            namespaces={
-                "staging": SimpleNamespace(vector_count=self.vector_count),
-            }
-        )
+    def namespace_vector_count(self, _namespace):
+        return self.vector_count
+
+    def wait_for_namespace_count(self, _namespace, expected_count, _timeout):
+        if self.vector_count != expected_count:
+            raise TimeoutError("vector count not reached")
 
 
 class TaskSchemaTests(unittest.TestCase):

@@ -1,28 +1,23 @@
 import asyncio
 import json
 import logging
-import os
 import re
-from collections.abc import Mapping
-from typing import Any, Dict, List, Literal, TypedDict
+from typing import Any, Dict, List, Literal, Optional, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from langchain_core.prompts import PromptTemplate
-from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
-from pinecone import Pinecone
 
+from ..config import ConfigurationError, PlatformSettings, load_settings
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
+from ..providers.embeddings import HuggingFaceEmbeddingProvider
+from ..providers.llm import build_openai_compatible_model
+from ..providers.vector_store import PineconeVectorStore
 from ..storage.active_namespace import ActiveNamespaceStore
-from .embeddings import LazyHuggingFaceEmbeddings
 
 load_dotenv()
 logger = logging.getLogger(__name__)
-
-
-class ConfigurationError(RuntimeError):
-    pass
 
 
 class RetrievedChunk(TypedDict):
@@ -127,51 +122,42 @@ def _trace_node(name: str, fn):
 
 
 class ProductionAgentGraph:
-    def __init__(self) -> None:
-        pinecone_api_key = os.getenv("PINECONE_API_KEY")
-        if not pinecone_api_key:
+    def __init__(self, settings: Optional[PlatformSettings] = None) -> None:
+        self.settings = settings or load_settings()
+        if not self.settings.pinecone_api_key:
             raise ConfigurationError("PINECONE_API_KEY must be configured.")
 
-        self.index_name = os.getenv("INDEX_NAME", "agentic-rag-poc")
-        self.namespace = os.getenv("PINECONE_NAMESPACE", "portfolio-documents")
-        self.active_namespace_store = ActiveNamespaceStore(
-            os.getenv("ACTIVE_NAMESPACE_FILE", ".state/active_namespace.json")
+        self.index_name = self.settings.index_name
+        self.namespace = self.settings.pinecone_namespace
+        self.active_namespace_store = ActiveNamespaceStore(self.settings.active_namespace_file)
+        self.local_model_base_url = self.settings.local_model_base_url
+        # Lazy: the embedding model downloads/loads on first use, not at startup.
+        self.embeddings = HuggingFaceEmbeddingProvider(self.settings.embedding_model)
+        self.vector_store = PineconeVectorStore(
+            index_name=self.index_name,
+            region=self.settings.pinecone_region,
+            api_key=self.settings.pinecone_api_key,
         )
-        self.local_model_base_url = os.getenv(
-            "LOCAL_MODEL_BASE_URL", "http://127.0.0.1:11435/v1"
-        ).rstrip("/")
-        # Lazy: the model downloads/loads on first embed call, not at startup.
-        self.embeddings = LazyHuggingFaceEmbeddings(
-            model_name=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
-        )
-        self.pinecone = Pinecone(api_key=pinecone_api_key)
-        self.index = self.pinecone.Index(self.index_name)
-        self.llm_timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
-        self.critic_timeout_seconds = float(os.getenv("CRITIC_TIMEOUT_SECONDS", "15"))
-        self.max_rewrites = int(os.getenv("MAX_QUERY_REWRITES", "1"))
-        self.generator_llm = ChatOpenAI(
+        self.llm_timeout_seconds = self.settings.llm_timeout_seconds
+        self.critic_timeout_seconds = self.settings.critic_timeout_seconds
+        self.max_rewrites = self.settings.max_query_rewrites
+        self.generator_llm = build_openai_compatible_model(
             base_url=self.local_model_base_url,
-            api_key=os.getenv("LOCAL_MODEL_API_KEY", "local-token-bypass"),
-            model=os.getenv("GENERATOR_MODEL", "local-model"),
+            api_key=self.settings.local_model_api_key,
+            model=self.settings.generator_model,
             temperature=0.3,
             timeout=self.llm_timeout_seconds,
         )
-        self.critic_llm = ChatOpenAI(
+        self.critic_llm = build_openai_compatible_model(
             base_url=self.local_model_base_url,
-            api_key=os.getenv("LOCAL_MODEL_API_KEY", "local-token-bypass"),
-            model=os.getenv("CRITIC_MODEL", "local-model"),
+            api_key=self.settings.local_model_api_key,
+            model=self.settings.critic_model,
             temperature=0.0,
             timeout=self.critic_timeout_seconds,
         )
 
     def worst_case_llm_seconds(self) -> float:
-        """Return the worst-case LLM time for one retrieve_answer request.
-
-        A rewrite cycle performs a rewrite generation, a new answer generation,
-        and a critic review. The initial cycle performs one answer generation
-        and one critic review.
-        """
-
+        """Return the worst-case LLM time for one retrieve_answer request."""
         rewrite_cycle = (2 * self.llm_timeout_seconds) + self.critic_timeout_seconds
         return (
             self.llm_timeout_seconds
@@ -187,21 +173,19 @@ class ProductionAgentGraph:
         active_namespace = self.active_namespace_store.read(self.namespace)
         for sub_query in state["sub_queries"]:
             query_vector = await asyncio.to_thread(self.embeddings.embed_query, sub_query)
-            query_options = {
-                "vector": query_vector,
-                "top_k": 8,
-                "include_metadata": True,
-                "namespace": active_namespace,
-            }
             metadata_filter = {}
             if state.get("document_type"):
                 metadata_filter["document_type"] = {"$eq": state["document_type"]}
             if state.get("source"):
                 metadata_filter["source"] = {"$eq": state["source"]}
-            if metadata_filter:
-                query_options["filter"] = metadata_filter
-            response = await asyncio.to_thread(self.index.query, **query_options)
-            for match in response.get("matches", []):
+            matches = await asyncio.to_thread(
+                self.vector_store.query,
+                query_vector,
+                top_k=8,
+                namespace=active_namespace,
+                filter=metadata_filter or None,
+            )
+            for match in matches:
                 metadata = match.get("metadata") or {}
                 content = metadata.get("content")
                 if not content:
@@ -357,12 +341,7 @@ class ProductionAgentGraph:
 
     async def check_dependencies(self) -> Dict[str, bool]:
         async def check_pinecone() -> bool:
-            try:
-                await asyncio.to_thread(self.index.describe_index_stats)
-                return True
-            except Exception as error:
-                logger.warning("Pinecone readiness check failed (%s).", type(error).__name__)
-                return False
+            return await asyncio.to_thread(self.vector_store.ping)
 
         async def check_model() -> bool:
             import httpx
@@ -381,27 +360,10 @@ class ProductionAgentGraph:
         async def check_active_corpus() -> bool:
             try:
                 active_namespace = self.active_namespace_store.read(self.namespace)
-                stats = await asyncio.to_thread(self.index.describe_index_stats)
-                namespaces = (
-                    stats.get("namespaces")
-                    if isinstance(stats, Mapping)
-                    else getattr(stats, "namespaces", None)
+                vector_count = await asyncio.to_thread(
+                    self.vector_store.namespace_vector_count, active_namespace
                 )
-                if not isinstance(namespaces, Mapping):
-                    return False
-                namespace_stats = namespaces.get(active_namespace)
-                if namespace_stats is None:
-                    return False
-                vector_count = (
-                    namespace_stats.get("vector_count")
-                    if isinstance(namespace_stats, Mapping)
-                    else getattr(namespace_stats, "vector_count", 0)
-                )
-                return (
-                    isinstance(vector_count, int)
-                    and not isinstance(vector_count, bool)
-                    and vector_count > 0
-                )
+                return bool(vector_count and vector_count > 0)
             except Exception as error:
                 logger.warning(
                     "Active corpus readiness check failed (%s).",

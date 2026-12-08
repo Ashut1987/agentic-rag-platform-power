@@ -1,10 +1,11 @@
 import math
-import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+
+from ..config import load_settings
 
 RETENTION_DAYS = 90
 DEFAULT_DATABASE_PATH = ".state/request_metrics.sqlite3"
@@ -13,7 +14,7 @@ DEFAULT_DATABASE_PATH = ".state/request_metrics.sqlite3"
 def _database_path(path: Optional[Path] = None) -> Path:
     if path is not None:
         return path
-    return Path(os.getenv("TELEMETRY_DB_FILE", DEFAULT_DATABASE_PATH)).expanduser()
+    return load_settings().telemetry_db_file
 
 
 def _connect(path: Optional[Path] = None) -> sqlite3.Connection:

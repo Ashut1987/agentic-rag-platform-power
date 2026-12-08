@@ -1,8 +1,5 @@
 import hashlib
-import os
-import time
 import uuid
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Iterable, List
 
@@ -11,16 +8,15 @@ import pypdf
 from dotenv import load_dotenv
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from pinecone import Pinecone, ServerlessSpec
 
-from ..retrieval.embeddings import LazyHuggingFaceEmbeddings
+from ..config import ConfigurationError, load_settings
+from ..providers.embeddings import HuggingFaceEmbeddingProvider
+from ..providers.vector_store import PineconeVectorStore
 from ..storage.active_namespace import ActiveNamespaceStore
 
 load_dotenv()
 
-
-class ConfigurationError(RuntimeError):
-    pass
+__all__ = ["ConfigurationError"]
 
 
 def _read_document(path: Path, data_dir: Path) -> Document:
@@ -124,135 +120,30 @@ def _make_vectors(chunks: Iterable[Document], embeddings: Any) -> List[dict]:
     return vectors
 
 
-def _embedding_dimension(embeddings: Any) -> int:
-    # langchain-huggingface stores the SentenceTransformer on `_client`; keep
-    # `client` as a fallback for versions that expose it publicly. Sentence
-    # Transformers 6 renamed the dimension accessor.
-    for attribute in ("_client", "client"):
-        client = getattr(embeddings, attribute, None)
-        for method_name in ("get_embedding_dimension", "get_sentence_embedding_dimension"):
-            get_dimension = getattr(client, method_name, None)
-            if callable(get_dimension):
-                dimension = get_dimension()
-                if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension > 0:
-                    return dimension
-
-    probe = embeddings.embed_query("embedding dimension probe")
-    if not probe:
-        raise ConfigurationError("The embedding model returned an empty vector.")
-    return len(probe)
-
-
-def _index_dimension(pinecone: Pinecone, index_name: str) -> int | None:
-    description = pinecone.describe_index(index_name)
-    dimension = (
-        description.get("dimension")
-        if isinstance(description, Mapping)
-        else getattr(description, "dimension", None)
-    )
-    if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension > 0:
-        return dimension
-    return None
-
-
-def _ensure_index_dimension(
-    index_name: str,
-    existing_dimension: int | None,
-    expected_dimension: int,
-) -> None:
-    if existing_dimension is not None and existing_dimension != expected_dimension:
-        raise ConfigurationError(
-            f"Index {index_name!r} uses dimension {existing_dimension}, but the "
-            f"configured embedding model produces {expected_dimension} dimensions."
-        )
-
-
-def _wait_for_index_ready(
-    pinecone: Pinecone,
-    index_name: str,
-    timeout_seconds: float,
-) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        description = pinecone.describe_index(index_name)
-        status = (
-            description.get("status")
-            if isinstance(description, Mapping)
-            else getattr(description, "status", None)
-        )
-        ready = (
-            status.get("ready") if isinstance(status, Mapping) else getattr(status, "ready", None)
-        )
-        if ready is True:
-            return
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"Pinecone index {index_name!r} did not become ready "
-                f"within {timeout_seconds:.0f} seconds."
-            )
-        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-
-
-def _wait_for_namespace_vectors(
-    index: object,
-    namespace: str,
-    expected_count: int,
-    timeout_seconds: float,
-) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        stats = index.describe_index_stats()
-        namespaces = (
-            stats.get("namespaces")
-            if isinstance(stats, Mapping)
-            else getattr(stats, "namespaces", None)
-        )
-        if not isinstance(namespaces, Mapping):
-            raise RuntimeError("Pinecone returned invalid index namespace statistics.")
-        namespace_stats = namespaces.get(namespace)
-        actual_count = (
-            namespace_stats.get("vector_count")
-            if isinstance(namespace_stats, Mapping)
-            else getattr(namespace_stats, "vector_count", 0)
-        )
-        if not isinstance(actual_count, int) or isinstance(actual_count, bool):
-            raise RuntimeError("Pinecone returned an invalid namespace vector count.")
-        if actual_count == expected_count:
-            return
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"Staging namespace validation timed out "
-                f"(expected {expected_count} vectors, found {actual_count})."
-            )
-        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-
-
 def promote_staged_namespace(
-    index: object,
+    vector_store,
     namespace_store: ActiveNamespaceStore,
     staging_namespace: str,
     expected_count: int,
     timeout_seconds: float = 60.0,
 ) -> None:
-    _wait_for_namespace_vectors(index, staging_namespace, expected_count, timeout_seconds)
+    vector_store.wait_for_namespace_count(staging_namespace, expected_count, timeout_seconds)
     namespace_store.promote(staging_namespace)
 
 
 def ingest() -> int:
-    pinecone_api_key = os.getenv("PINECONE_API_KEY")
-    if not pinecone_api_key:
+    settings = load_settings()
+    if not settings.pinecone_api_key:
         raise ConfigurationError("PINECONE_API_KEY must be configured.")
 
-    data_dir = Path(os.getenv("DATA_DIR", "./data_source")).expanduser().resolve()
+    data_dir = settings.data_dir.resolve()
     if not data_dir.is_dir():
         raise ConfigurationError(f"DATA_DIR is not an existing directory: {data_dir}")
 
-    index_name = os.getenv("INDEX_NAME", "agentic-rag-poc")
-    namespace = os.getenv("PINECONE_NAMESPACE", "portfolio-documents")
-    deduplicate_content = os.getenv(
-        "INGEST_DEDUPLICATE_IDENTICAL_CONTENT", "false"
-    ).strip().lower() in {"1", "true", "yes"}
-    documents = load_documents(data_dir, deduplicate_content=deduplicate_content)
+    namespace = settings.pinecone_namespace
+    documents = load_documents(
+        data_dir, deduplicate_content=settings.ingest_deduplicate_identical_content
+    )
     if not documents:
         raise ConfigurationError(f"No supported documents found in DATA_DIR: {data_dir}")
 
@@ -260,49 +151,31 @@ def ingest() -> int:
         chunk_size=1000, chunk_overlap=200, length_function=len
     )
     chunks = splitter.split_documents(documents)
-    embeddings = LazyHuggingFaceEmbeddings(
-        model_name=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
-    )
-    dimension = _embedding_dimension(embeddings)
+    embeddings = HuggingFaceEmbeddingProvider(settings.embedding_model)
+    dimension = embeddings.dimension()
     vectors = _make_vectors(chunks, embeddings)
     if not vectors:
         raise ConfigurationError(f"No searchable text was extracted from DATA_DIR: {data_dir}")
 
-    pinecone = Pinecone(api_key=pinecone_api_key)
-    if index_name not in pinecone.list_indexes().names():
-        pinecone.create_index(
-            name=index_name,
-            dimension=dimension,
-            metric="cosine",
-            spec=ServerlessSpec(cloud="aws", region=os.getenv("PINECONE_REGION", "us-east-1")),
-        )
-    else:
-        _ensure_index_dimension(
-            index_name,
-            _index_dimension(pinecone, index_name),
-            dimension,
-        )
-    _wait_for_index_ready(
-        pinecone,
-        index_name,
-        float(os.getenv("INDEX_READY_TIMEOUT_SECONDS", "60")),
+    vector_store = PineconeVectorStore(
+        index_name=settings.index_name,
+        region=settings.pinecone_region,
+        api_key=settings.pinecone_api_key,
     )
-    index = pinecone.Index(index_name)
+    vector_store.ensure_index(dimension, ready_timeout_seconds=settings.index_ready_timeout_seconds)
 
     staging_namespace = f"{namespace}-staging-{uuid.uuid4().hex}"
     if len(staging_namespace) > 512:
         raise ConfigurationError("PINECONE_NAMESPACE is too long to create a staging namespace.")
     for start in range(0, len(vectors), 100):
-        index.upsert(vectors=vectors[start : start + 100], namespace=staging_namespace)
-    namespace_store = ActiveNamespaceStore(
-        os.getenv("ACTIVE_NAMESPACE_FILE", ".state/active_namespace.json")
-    )
+        vector_store.upsert(vectors[start : start + 100], staging_namespace)
+    namespace_store = ActiveNamespaceStore(settings.active_namespace_file)
     promote_staged_namespace(
-        index,
+        vector_store,
         namespace_store,
         staging_namespace,
         len(vectors),
-        float(os.getenv("INGEST_VALIDATION_TIMEOUT_SECONDS", "60")),
+        settings.ingest_validation_timeout_seconds,
     )
     return len(vectors)
 
