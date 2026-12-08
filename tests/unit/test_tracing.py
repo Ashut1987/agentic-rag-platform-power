@@ -59,31 +59,29 @@ class TracingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attrs["llm.completion"], "visible completion")
 
     async def test_retrieval_graph_emits_per_node_spans(self):
-        class FakeIndex:
-            def query(self, **_kwargs):
-                return {
-                    "matches": [
-                        {
-                            "id": "chunk-1",
-                            "score": 0.5,
-                            "metadata": {
-                                "content": "evidence text",
-                                "source": "doc.txt",
-                                "title": "doc",
-                                "document_type": "txt",
-                                "date": "",
-                                "section": "",
-                                "doc_id": "d1",
-                                "doc_version": "v1",
-                                "chunk_index": 0,
-                            },
-                        }
-                    ]
-                }
+        class FakeVectorStore:
+            def query(self, _vector, *, top_k, namespace, filter=None):
+                return [
+                    {
+                        "id": "chunk-1",
+                        "score": 0.5,
+                        "metadata": {
+                            "content": "evidence text",
+                            "source": "doc.txt",
+                            "title": "doc",
+                            "document_type": "txt",
+                            "date": "",
+                            "section": "",
+                            "doc_id": "d1",
+                            "doc_version": "v1",
+                            "chunk_index": 0,
+                        },
+                    }
+                ]
 
         graph = ProductionAgentGraph.__new__(ProductionAgentGraph)
         graph.embeddings = SimpleNamespace(embed_query=lambda _text: [0.0])
-        graph.index = FakeIndex()
+        graph.vector_store = FakeVectorStore()
         graph.namespace = "portfolio-documents"
         graph.active_namespace_store = SimpleNamespace(read=lambda _ns: "active-ns")
 

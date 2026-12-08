@@ -11,10 +11,13 @@ endpoint and execute sequentially; they do not load a separate model per agent.
 src/agentic_rag_platform/
   api.py
   ui.py
+  config.py           Central typed settings (validated at startup)
   domain/             Typed task contracts
   application/        Bounded workflow registry and orchestration
+  providers/          VectorStore / EmbeddingProvider / LLMProvider ports and adapters
   retrieval/          LangGraph retrieval workflow
   ingestion/          Document parsing and staged ingestion
+  observability/      OpenTelemetry tracing (OTLP export opt-in)
   storage/            Active-corpus manifest adapter
 tests/unit/           Deterministic tests with mocked external services
 docs/                 Architecture, ADRs, and threat model

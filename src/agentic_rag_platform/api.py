@@ -2,7 +2,6 @@ import asyncio
 import contextvars
 import hmac
 import logging
-import os
 import time
 from contextlib import asynccontextmanager, suppress
 from typing import List, Literal, Optional
@@ -15,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .application.workflows import TaskExecutionError, build_task_registry
+from .config import load_settings
 from .domain.tasks import (
     SourceCitation,
     TaskRequest,
@@ -54,7 +54,7 @@ _attach_request_id_filter()
 
 
 async def _prune_loop() -> None:
-    interval = float(os.getenv("TELEMETRY_PRUNE_INTERVAL_SECONDS", "86400"))
+    interval = load_settings().telemetry_prune_interval_seconds
     if interval <= 0:
         return
     while True:
@@ -78,7 +78,8 @@ async def lifespan(application: FastAPI):
         application.state.agent_executor,
         application.state.retrieval_executor,
     )
-    request_timeout = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "300"))
+    settings = load_settings()
+    request_timeout = settings.request_timeout_seconds
     worst_case = graph.worst_case_llm_seconds()
     if request_timeout < worst_case:
         logger.warning(
@@ -87,7 +88,7 @@ async def lifespan(application: FastAPI):
             worst_case,
         )
     application.state.request_timeout = request_timeout
-    if not os.getenv("MONITORING_API_KEY"):
+    if not settings.monitoring_api_key:
         logger.warning(
             "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
             "(acceptable only for loopback-local development)."
@@ -109,13 +110,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-allowed_origins = [
-    origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "http://localhost:8501,http://127.0.0.1:8501").split(
-        ","
-    )
-    if origin.strip()
-]
+allowed_origins = load_settings().cors_origins
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -306,7 +301,7 @@ async def query_agent_endpoint(request: QueryRequest, http_request: Request):
 
 def require_monitoring_key(request: Request) -> None:
     """Gate monitoring endpoints behind MONITORING_API_KEY when configured (M10)."""
-    expected = os.getenv("MONITORING_API_KEY", "")
+    expected = load_settings().monitoring_api_key
     if not expected:
         return
     provided = request.headers.get("X-API-Key", "")
@@ -363,10 +358,11 @@ async def execute_task_endpoint(request: TaskRequest, http_request: Request):
 
 
 def main() -> None:
+    settings = load_settings()
     uvicorn.run(
         "agentic_rag_platform.api:app",
-        host=os.getenv("API_HOST", "127.0.0.1"),
-        port=int(os.getenv("API_PORT", "8000")),
+        host=settings.api_host,
+        port=settings.api_port,
         reload=False,
     )
 

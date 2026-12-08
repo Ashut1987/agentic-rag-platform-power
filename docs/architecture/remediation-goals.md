@@ -186,3 +186,15 @@ first use), rewritten-query reranking, workflow declaration validation
 (duplicate/blank steps, mode mismatch), monitoring API-key enforcement,
 and request-ID log correlation.
 
+## Milestone 3 — platform kernel (in progress)
+
+Central `PlatformSettings` (`config.py`) replaces scattered environment
+reads across the API, graph, ingestion, and storage layers, with
+startup validation of timeout/port values. Provider seams are behind
+ports in `providers/`: `VectorStore` (Pinecone adapter), `EmbeddingProvider`
+(lazy HuggingFace adapter with dimension discovery), and `LLMProvider`
+(OpenAI-compatible factory used for generator/critic models). This slice
+is behavior-identical — the same Pinecone/HF/local-LLM stack, now
+config-swappable. Follow-ups: PostgreSQL+pgvector adapter and BGE-M3
+embedding adapter with contract tests, then durable async job execution.
+

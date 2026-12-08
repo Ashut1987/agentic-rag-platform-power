@@ -9,16 +9,15 @@ from langchain_core.documents import Document
 from pydantic import ValidationError
 
 from agentic_rag_platform.api import QueryRequest
+from agentic_rag_platform.config import PlatformSettings, load_settings
 from agentic_rag_platform.ingestion.service import (
     ConfigurationError,
-    _embedding_dimension,
-    _ensure_index_dimension,
-    _index_dimension,
     _make_vectors,
     _vector_id,
-    _wait_for_index_ready,
     load_documents,
 )
+from agentic_rag_platform.providers.embeddings import HuggingFaceEmbeddingProvider
+from agentic_rag_platform.providers.vector_store import PineconeVectorStore
 from agentic_rag_platform.retrieval.embeddings import LazyHuggingFaceEmbeddings
 from agentic_rag_platform.retrieval.graph import (
     ProductionAgentGraph,
@@ -180,52 +179,115 @@ class StableIngestionIdTests(unittest.TestCase):
 
 
 class IngestionIndexTests(unittest.TestCase):
-    def test_embedding_dimension_uses_the_sentence_transformer_client(self):
-        embeddings = SimpleNamespace(_client=SimpleNamespace(get_embedding_dimension=lambda: 768))
+    @staticmethod
+    def provider_with_lazy(lazy):
+        provider = HuggingFaceEmbeddingProvider.__new__(HuggingFaceEmbeddingProvider)
+        provider.model_name = "fake-model"
+        provider._lazy = lazy
+        return provider
 
-        self.assertEqual(_embedding_dimension(embeddings), 768)
+    def test_embedding_dimension_uses_the_sentence_transformer_client(self):
+        lazy = SimpleNamespace(
+            _client=SimpleNamespace(get_embedding_dimension=lambda: 768),
+            embed_query=lambda _text: [0.0] * 768,
+        )
+
+        self.assertEqual(self.provider_with_lazy(lazy).dimension(), 768)
 
     def test_embedding_dimension_supports_the_legacy_accessor(self):
-        embeddings = SimpleNamespace(
-            client=SimpleNamespace(get_sentence_embedding_dimension=lambda: 1024)
+        lazy = SimpleNamespace(
+            _client=None,
+            client=SimpleNamespace(get_sentence_embedding_dimension=lambda: 1024),
+            embed_query=lambda _text: [0.0] * 1024,
         )
 
-        self.assertEqual(_embedding_dimension(embeddings), 1024)
+        self.assertEqual(self.provider_with_lazy(lazy).dimension(), 1024)
 
     def test_embedding_dimension_falls_back_to_a_probe(self):
-        class FakeEmbeddings:
-            client = None
-
-            def embed_query(self, _text):
-                return [0.0] * 384
-
-        self.assertEqual(_embedding_dimension(FakeEmbeddings()), 384)
-
-    def test_index_dimension_reads_object_and_mapping_shapes(self):
-        object_pinecone = SimpleNamespace(
-            describe_index=lambda _name: SimpleNamespace(dimension=384)
+        lazy = SimpleNamespace(
+            _client=None,
+            client=None,
+            embed_query=lambda _text: [0.0] * 384,
         )
-        mapping_pinecone = SimpleNamespace(describe_index=lambda _name: {"dimension": 384})
 
-        self.assertEqual(_index_dimension(object_pinecone, "index"), 384)
-        self.assertEqual(_index_dimension(mapping_pinecone, "index"), 384)
+        self.assertEqual(self.provider_with_lazy(lazy).dimension(), 384)
 
-    def test_index_dimension_mismatch_fails_explicitly(self):
+    @staticmethod
+    def fake_client(dimension=384, ready=True, names=("index",)):
+        class FakeIndex:
+            def describe_index_stats(self):
+                return {"namespaces": {}}
+
+        class FakePinecone:
+            def __init__(self):
+                self.names = list(names)
+                self.created = None
+
+            def list_indexes(self):
+                return SimpleNamespace(names=lambda: list(self.names))
+
+            def create_index(self, **kwargs):
+                self.created = kwargs
+                self.names.append(kwargs["name"])
+
+            def describe_index(self, _name):
+                return {"dimension": dimension, "status": {"ready": ready}}
+
+            def Index(self, _name):
+                return FakeIndex()
+
+        return FakePinecone()
+
+    def test_index_dimension_reads_mapping_shape(self):
+        store = PineconeVectorStore(index_name="index", client=self.fake_client())
+
+        self.assertEqual(store.index_dimension(), 384)
+
+    def test_ensure_dimension_mismatch_fails_explicitly(self):
+        store = PineconeVectorStore(index_name="index", client=self.fake_client(dimension=768))
+
         with self.assertRaises(ConfigurationError):
-            _ensure_index_dimension("index", 768, 384)
+            store.ensure_dimension(384)
 
-    def test_index_readiness_waits_for_ready_status(self):
-        ready_description = SimpleNamespace(status=SimpleNamespace(ready=True))
-        pinecone = SimpleNamespace(describe_index=lambda _name: ready_description)
+    def test_ensure_index_creates_missing_index_and_waits_ready(self):
+        client = self.fake_client(names=())
+        store = PineconeVectorStore(index_name="index", client=client)
 
-        _wait_for_index_ready(pinecone, "index", 0)
+        store.ensure_index(384, ready_timeout_seconds=0)
 
-    def test_index_readiness_fails_explicitly_when_not_ready(self):
-        pending_description = SimpleNamespace(status=SimpleNamespace(ready=False))
-        pinecone = SimpleNamespace(describe_index=lambda _name: pending_description)
+        self.assertEqual(client.created["dimension"], 384)
+        self.assertEqual(client.created["name"], "index")
+
+    def test_wait_ready_fails_explicitly_when_not_ready(self):
+        store = PineconeVectorStore(index_name="index", client=self.fake_client(ready=False))
 
         with self.assertRaises(TimeoutError):
-            _wait_for_index_ready(pinecone, "index", 0)
+            store.wait_ready(0)
+
+
+class PlatformSettingsTests(unittest.TestCase):
+    def test_from_env_parses_typed_values(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "API_PORT": "9100",
+                "LLM_TIMEOUT_SECONDS": "42.5",
+                "INGEST_DEDUPLICATE_IDENTICAL_CONTENT": "true",
+                "CORS_ORIGINS": "http://a.example, http://b.example",
+            },
+            clear=False,
+        ):
+            settings = load_settings()
+
+        self.assertEqual(settings.api_port, 9100)
+        self.assertEqual(settings.llm_timeout_seconds, 42.5)
+        self.assertTrue(settings.ingest_deduplicate_identical_content)
+        self.assertEqual(settings.cors_origins, ["http://a.example", "http://b.example"])
+        self.assertEqual(settings.worst_case_llm_seconds(), 42.5 + 15.0 + (2 * 42.5 + 15.0))
+
+    def test_negative_timeout_is_rejected(self):
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(llm_timeout_seconds=-1)
 
 
 class LazyEmbeddingsTests(unittest.TestCase):
@@ -293,7 +355,10 @@ class ReadinessTests(unittest.IsolatedAsyncioTestCase):
         graph.namespace = "portfolio-documents"
         graph.local_model_base_url = "http://127.0.0.1:11435/v1"
         graph.active_namespace_store = SimpleNamespace(read=lambda _namespace: "active-ns")
-        graph.index = SimpleNamespace(describe_index_stats=lambda: {"namespaces": namespaces})
+        graph.vector_store = SimpleNamespace(
+            ping=lambda: True,
+            namespace_vector_count=lambda ns: namespaces.get(ns, {}).get("vector_count"),
+        )
         graph.embeddings = SimpleNamespace(is_loaded=False)
         return graph
 
