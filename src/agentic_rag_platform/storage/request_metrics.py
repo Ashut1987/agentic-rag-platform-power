@@ -1,11 +1,10 @@
 import math
 import os
 import sqlite3
-from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 RETENTION_DAYS = 90
 DEFAULT_DATABASE_PATH = ".state/request_metrics.sqlite3"
@@ -23,6 +22,20 @@ def _connect(path: Optional[Path] = None) -> sqlite3.Connection:
     connection = sqlite3.connect(database_path, timeout=10)
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def _prune(connection: sqlite3.Connection, retention_days: int = RETENTION_DAYS) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    cursor = connection.execute("DELETE FROM request_metrics WHERE occurred_at < ?", (cutoff,))
+    return cursor.rowcount
+
+
+def prune_metrics(path: Optional[Path] = None, retention_days: int = RETENTION_DAYS) -> int:
+    """Delete telemetry rows older than the retention window; returns the count."""
+    with closing(_connect(path)) as connection:
+        deleted = _prune(connection, retention_days)
+        connection.commit()
+        return deleted
 
 
 def initialize_metrics_store(path: Optional[Path] = None) -> None:
@@ -120,101 +133,106 @@ def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path]
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     with closing(_connect(path)) as connection:
-        rows = connection.execute(
+        agg = connection.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(status_code >= 400), 0) AS errors,
+                   AVG(latency_ms) AS avg_latency,
+                   COALESCE(SUM(critic_passed = 0), 0) AS critic_rejections,
+                   COALESCE(SUM(critic_passed = 1), 0) AS critic_passed_count,
+                   COUNT(critic_passed) AS critic_scored,
+                   AVG(retrieved_chunks) AS avg_retrieved,
+                   AVG(citation_count) AS avg_citations,
+                   COALESCE(SUM(rating = 'up'), 0) AS positive,
+                   COALESCE(SUM(rating = 'down'), 0) AS negative
+            FROM request_metrics
+            WHERE occurred_at >= ?
+            """,
+            (cutoff,),
+        ).fetchone()
+        latencies = [
+            row[0]
+            for row in connection.execute(
+                "SELECT latency_ms FROM request_metrics WHERE occurred_at >= ?",
+                (cutoff,),
+            ).fetchall()
+        ]
+        daily_rows = connection.execute(
+            """
+            SELECT substr(occurred_at, 1, 10) AS date,
+                   COUNT(*) AS requests,
+                   COALESCE(SUM(status_code >= 400), 0) AS errors,
+                   COALESCE(SUM(critic_passed = 0), 0) AS critic_rejections,
+                   COALESCE(SUM(rating = 'up'), 0) AS positive_feedback,
+                   COALESCE(SUM(rating = 'down'), 0) AS negative_feedback
+            FROM request_metrics
+            WHERE occurred_at >= ?
+            GROUP BY substr(occurred_at, 1, 10)
+            ORDER BY date
+            """,
+            (cutoff,),
+        ).fetchall()
+        recent_rows = connection.execute(
             """
             SELECT request_id, occurred_at, method, route, status_code, latency_ms,
                    retrieved_chunks, citation_count, critic_passed, task_type, rating
             FROM request_metrics
             WHERE occurred_at >= ?
             ORDER BY occurred_at DESC
+            LIMIT ?
             """,
-            (cutoff,),
+            (cutoff, limit),
         ).fetchall()
 
-    events = [dict(row) for row in rows]
-    latencies = [event["latency_ms"] for event in events]
     sorted_latencies = sorted(latencies)
     p95_latency = (
         sorted_latencies[max(0, math.ceil(len(sorted_latencies) * 0.95) - 1)]
         if sorted_latencies
         else 0.0
     )
-    scored_events = [event for event in events if event["critic_passed"] is not None]
-    retrieval_counts = [
-        event["retrieved_chunks"] for event in events if event["retrieved_chunks"] is not None
-    ]
-    citation_counts = [
-        event["citation_count"] for event in events if event["citation_count"] is not None
-    ]
-
-    daily: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {
-            "date": "",
-            "requests": 0,
-            "errors": 0,
-            "critic_rejections": 0,
-            "positive_feedback": 0,
-            "negative_feedback": 0,
-        }
-    )
-    for event in events:
-        date = event["occurred_at"][:10]
-        day = daily[date]
-        day["date"] = date
-        day["requests"] += 1
-        day["errors"] += int(event["status_code"] >= 400)
-        day["critic_rejections"] += int(event["critic_passed"] == 0)
-        day["positive_feedback"] += int(event["rating"] == "up")
-        day["negative_feedback"] += int(event["rating"] == "down")
-
     summary = {
         "period_days": days,
-        "total_requests": len(events),
-        "error_count": sum(event["status_code"] >= 400 for event in events),
-        "average_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+        "total_requests": agg["total"],
+        "error_count": agg["errors"],
+        "average_latency_ms": round(agg["avg_latency"], 1)
+        if agg["avg_latency"] is not None
+        else 0.0,
         "p95_latency_ms": round(p95_latency, 1),
-        "critic_rejections": sum(event["critic_passed"] == 0 for event in events),
+        "critic_rejections": agg["critic_rejections"],
         "critic_pass_rate_pct": (
-            round(
-                sum(event["critic_passed"] == 1 for event in scored_events)
-                * 100
-                / len(scored_events),
-                1,
-            )
-            if scored_events
+            round(agg["critic_passed_count"] * 100 / agg["critic_scored"], 1)
+            if agg["critic_scored"]
             else None
         ),
         "average_retrieved_chunks": (
-            round(sum(retrieval_counts) / len(retrieval_counts), 1) if retrieval_counts else 0.0
+            round(agg["avg_retrieved"], 1) if agg["avg_retrieved"] is not None else 0.0
         ),
         "average_citations": (
-            round(sum(citation_counts) / len(citation_counts), 1) if citation_counts else 0.0
+            round(agg["avg_citations"], 1) if agg["avg_citations"] is not None else 0.0
         ),
-        "positive_feedback": sum(event["rating"] == "up" for event in events),
-        "negative_feedback": sum(event["rating"] == "down" for event in events),
+        "positive_feedback": agg["positive"],
+        "negative_feedback": agg["negative"],
     }
 
     recent_requests = [
         {
-            "request_id": event["request_id"],
-            "occurred_at": event["occurred_at"],
-            "method": event["method"],
-            "route": event["route"],
-            "status_code": event["status_code"],
-            "latency_ms": round(event["latency_ms"], 1),
-            "retrieved_chunks": event["retrieved_chunks"],
-            "citation_count": event["citation_count"],
-            "critic_passed": (
-                None if event["critic_passed"] is None else bool(event["critic_passed"])
-            ),
-            "task_type": event["task_type"],
-            "rating": event["rating"],
+            "request_id": row["request_id"],
+            "occurred_at": row["occurred_at"],
+            "method": row["method"],
+            "route": row["route"],
+            "status_code": row["status_code"],
+            "latency_ms": round(row["latency_ms"], 1),
+            "retrieved_chunks": row["retrieved_chunks"],
+            "citation_count": row["citation_count"],
+            "critic_passed": (None if row["critic_passed"] is None else bool(row["critic_passed"])),
+            "task_type": row["task_type"],
+            "rating": row["rating"],
         }
-        for event in events[:limit]
+        for row in recent_rows
     ]
 
     return {
         "summary": summary,
-        "daily": sorted(daily.values(), key=lambda day: day["date"]),
+        "daily": [dict(row) for row in daily_rows],
         "recent_requests": recent_requests,
     }

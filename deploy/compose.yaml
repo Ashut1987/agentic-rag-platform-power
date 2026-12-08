@@ -28,6 +28,7 @@ services:
       INDEX_READY_TIMEOUT_SECONDS: ${INDEX_READY_TIMEOUT_SECONDS:-60}
       INGEST_DEDUPLICATE_IDENTICAL_CONTENT: ${INGEST_DEDUPLICATE_IDENTICAL_CONTENT:-false}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      MONITORING_API_KEY: ${MONITORING_API_KEY:-}
       CORS_ORIGINS: http://localhost:8501,http://127.0.0.1:8501
     ports:
       - "127.0.0.1:8000:8000"
@@ -70,6 +71,7 @@ services:
     environment:
       API_URL: http://api:8000/api/v1/query
       MONITORING_API_URL: http://api:8000/api/v1/monitoring
+      MONITORING_API_KEY: ${MONITORING_API_KEY:-}
       HOME: /tmp
     ports:
       - "127.0.0.1:8501:8501"

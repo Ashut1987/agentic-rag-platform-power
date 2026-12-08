@@ -107,6 +107,7 @@ if ($localModelHost) {
 }
 $composeModelBaseUrl = $composeModelUri.Uri.AbsoluteUri.TrimEnd("/")
 $llamaProcess = $null
+$demoSucceeded = $false
 
 if (-not (Test-HttpEndpoint -Url $modelProbeUrl)) {
     if (-not $localModelHost) {
@@ -177,7 +178,8 @@ if (-not (Test-HttpEndpoint -Url $modelProbeUrl)) {
         Start-Sleep -Seconds 3
     }
     if (-not $modelReady) {
-        throw "llama-server did not become ready. Check $stdoutLog and $stderrLog"
+        Stop-Process -Id $llamaProcess.Id -Force -ErrorAction SilentlyContinue
+        throw "llama-server did not become ready (stopped PID $($llamaProcess.Id)). Check $stdoutLog and $stderrLog"
     }
 }
 
@@ -251,8 +253,13 @@ try {
     if ($llamaProcess) {
         Write-Host "Stop the LLM server with: Stop-Process -Id $($llamaProcess.Id)"
     }
+    $demoSucceeded = $true
 }
 finally {
+    if ($llamaProcess -and -not $demoSucceeded -and -not $llamaProcess.HasExited) {
+        Stop-Process -Id $llamaProcess.Id -Force -ErrorAction SilentlyContinue
+        Write-Host "Stopped llama-server started by this script (PID $($llamaProcess.Id)) after failure."
+    }
     if ($null -eq $previousModelBaseUrl) {
         Remove-Item Env:\LOCAL_MODEL_BASE_URL -ErrorAction SilentlyContinue
     }

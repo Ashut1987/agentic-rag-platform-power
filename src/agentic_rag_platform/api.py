@@ -1,13 +1,15 @@
 import asyncio
+import contextvars
+import hmac
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import List, Literal, Optional
 from uuid import uuid4
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -21,12 +23,45 @@ from .domain.tasks import (
 from .retrieval.graph import ProductionAgentGraph
 from .storage.request_metrics import (
     initialize_metrics_store,
+    prune_metrics,
     read_dashboard_metrics,
     record_rating,
     record_request,
 )
 
 logger = logging.getLogger(__name__)
+
+# --- Correlation IDs in logs (L8) -------------------------------------------
+request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+
+
+class RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get() or "-"
+        return True
+
+
+def _attach_request_id_filter() -> None:
+    for candidate in list(logging.Logger.manager.loggerDict.values()):
+        if isinstance(candidate, logging.Logger) and not any(
+            isinstance(existing, RequestIdFilter) for existing in candidate.filters
+        ):
+            candidate.addFilter(RequestIdFilter())
+
+
+_attach_request_id_filter()
+
+
+async def _prune_loop() -> None:
+    interval = float(os.getenv("TELEMETRY_PRUNE_INTERVAL_SECONDS", "86400"))
+    if interval <= 0:
+        return
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await run_in_threadpool(prune_metrics)
+        except Exception as error:  # keep the loop alive on transient failures
+            logger.warning("Scheduled telemetry prune failed (%s).", type(error).__name__)
 
 
 @asynccontextmanager
@@ -50,7 +85,19 @@ async def lifespan(application: FastAPI):
             worst_case,
         )
     application.state.request_timeout = request_timeout
-    yield
+    if not os.getenv("MONITORING_API_KEY"):
+        logger.warning(
+            "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
+            "(acceptable only for loopback-local development)."
+        )
+    _attach_request_id_filter()
+    prune_task = asyncio.create_task(_prune_loop())
+    try:
+        yield
+    finally:
+        prune_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await prune_task
 
 
 app = FastAPI(
@@ -91,41 +138,47 @@ async def _record_request_safely(*args) -> None:
 @app.middleware("http")
 async def collect_request_metrics(request: Request, call_next):
     route = request.url.path
-    if route not in TRACKED_ROUTES:
-        return await call_next(request)
-
     request_id = uuid4().hex
     request.state.request_id = request_id
-    started_at = time.perf_counter()
+    token = request_id_var.set(request_id)
     try:
-        response = await call_next(request)
-    except Exception:
+        if route not in TRACKED_ROUTES:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = request_id
+            return response
+
+        started_at = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            await _record_request_safely(
+                request_id,
+                request.method,
+                route,
+                500,
+                (time.perf_counter() - started_at) * 1000,
+                getattr(request.state, "retrieved_chunk_count", None),
+                getattr(request.state, "citation_count", None),
+                getattr(request.state, "critic_passed", None),
+                getattr(request.state, "task_type", None),
+            )
+            raise
+
         await _record_request_safely(
             request_id,
             request.method,
             route,
-            500,
+            response.status_code,
             (time.perf_counter() - started_at) * 1000,
             getattr(request.state, "retrieved_chunk_count", None),
             getattr(request.state, "citation_count", None),
             getattr(request.state, "critic_passed", None),
             getattr(request.state, "task_type", None),
         )
-        raise
-
-    await _record_request_safely(
-        request_id,
-        request.method,
-        route,
-        response.status_code,
-        (time.perf_counter() - started_at) * 1000,
-        getattr(request.state, "retrieved_chunk_count", None),
-        getattr(request.state, "citation_count", None),
-        getattr(request.state, "critic_passed", None),
-        getattr(request.state, "task_type", None),
-    )
-    response.headers["X-Request-ID"] = request_id
-    return response
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
+        request_id_var.reset(token)
 
 
 class QueryRequest(BaseModel):
@@ -242,12 +295,22 @@ async def query_agent_endpoint(request: QueryRequest, http_request: Request):
     )
 
 
-@app.get("/api/v1/monitoring/summary")
+def require_monitoring_key(request: Request) -> None:
+    """Gate monitoring endpoints behind MONITORING_API_KEY when configured (M10)."""
+    expected = os.getenv("MONITORING_API_KEY", "")
+    if not expected:
+        return
+    provided = request.headers.get("X-API-Key", "")
+    if not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Monitoring API key required.")
+
+
+@app.get("/api/v1/monitoring/summary", dependencies=[Depends(require_monitoring_key)])
 def monitoring_summary(days: int = Query(default=7, ge=1, le=90)):
     return read_dashboard_metrics(days=days)
 
 
-@app.post("/api/v1/monitoring/ratings")
+@app.post("/api/v1/monitoring/ratings", dependencies=[Depends(require_monitoring_key)])
 def submit_feedback(request: FeedbackRequest):
     if not record_rating(request.request_id, request.rating):
         raise HTTPException(status_code=404, detail="Query request was not found.")
@@ -265,13 +328,20 @@ async def execute_task_endpoint(request: TaskRequest, http_request: Request):
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="The task exceeded the processing time limit.")
     except TaskExecutionError as error:
+        http_request.state.retrieved_chunk_count = error.retrieved_chunk_count
+        http_request.state.critic_passed = error.critic_passed
         logger.info("Task was not completed (%s).", type(error).__name__)
         raise HTTPException(status_code=error.status_code, detail=str(error))
     except Exception as error:
         logger.error("Task execution failed (%s).", type(error).__name__)
         raise HTTPException(status_code=500, detail="The task could not be completed.")
-    http_request.state.retrieved_chunk_count = len(response.sources)
+    http_request.state.retrieved_chunk_count = (
+        response.retrieved_chunk_count
+        if response.retrieved_chunk_count is not None
+        else len(response.sources)
+    )
     http_request.state.citation_count = len(response.sources)
+    http_request.state.critic_passed = response.critic_passed
     return response
 
 

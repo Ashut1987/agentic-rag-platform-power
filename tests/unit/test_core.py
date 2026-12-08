@@ -19,6 +19,7 @@ from agentic_rag_platform.ingestion.service import (
     _wait_for_index_ready,
     load_documents,
 )
+from agentic_rag_platform.retrieval.embeddings import LazyHuggingFaceEmbeddings
 from agentic_rag_platform.retrieval.graph import (
     ProductionAgentGraph,
     parse_critic_verdict,
@@ -140,8 +141,15 @@ class StableIngestionIdTests(unittest.TestCase):
 
     def test_chunk_indexes_are_document_relative(self):
         class FakeEmbeddings:
-            def embed_query(self, _text):
-                return [0.0] * 3
+            def __init__(self):
+                self.batches = []
+
+            def embed_documents(self, texts):
+                self.batches.append(list(texts))
+                return [[0.0] * 3 for _ in texts]
+
+            def embed_query(self, _text):  # pragma: no cover - must not be used
+                raise AssertionError("batched embed_documents must be used")
 
         def chunk(doc_id, content):
             return Document(
@@ -157,16 +165,18 @@ class StableIngestionIdTests(unittest.TestCase):
                 },
             )
 
+        fake = FakeEmbeddings()
         vectors = _make_vectors(
             [
                 chunk("first", "first chunk"),
                 chunk("first", "second chunk"),
                 chunk("second", "first chunk"),
             ],
-            FakeEmbeddings(),
+            fake,
         )
 
         self.assertEqual([vector["metadata"]["chunk_index"] for vector in vectors], [0, 1, 0])
+        self.assertEqual(fake.batches, [["first chunk", "second chunk", "first chunk"]])
 
 
 class IngestionIndexTests(unittest.TestCase):
@@ -218,6 +228,51 @@ class IngestionIndexTests(unittest.TestCase):
             _wait_for_index_ready(pinecone, "index", 0)
 
 
+class LazyEmbeddingsTests(unittest.TestCase):
+    def test_model_loads_once_on_first_use_not_at_construction(self):
+        constructed = []
+
+        class FakeDelegate:
+            def embed_query(self, text):
+                return [float(len(text))]
+
+        def fake_factory(**kwargs):
+            constructed.append(kwargs)
+            return FakeDelegate()
+
+        with patch(
+            "agentic_rag_platform.retrieval.embeddings.HuggingFaceEmbeddings",
+            side_effect=fake_factory,
+        ):
+            embeddings = LazyHuggingFaceEmbeddings(model_name="fake-model")
+            self.assertEqual(constructed, [])
+            self.assertFalse(embeddings.is_loaded)
+
+            self.assertEqual(embeddings.embed_query("abcd"), [4.0])
+            self.assertEqual(len(constructed), 1)
+            self.assertTrue(embeddings.is_loaded)
+
+            embeddings.embed_query("xy")
+            self.assertEqual(len(constructed), 1)
+
+
+class RerankTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rerank_uses_the_rewritten_query(self):
+        graph = ProductionAgentGraph.__new__(ProductionAgentGraph)
+        state = {
+            "query": "original apple question",
+            "sub_queries": ["rewritten zebra query"],
+            "retrieved_documents": [
+                {"content": "apple orchard fruit", "score": 0.0},
+                {"content": "zebra stripes animal", "score": 0.0},
+            ],
+        }
+
+        result = await graph.rerank_node(state)
+
+        self.assertEqual(result["reranked_documents"][0]["content"], "zebra stripes animal")
+
+
 class ReadinessTests(unittest.IsolatedAsyncioTestCase):
     class FakeHttpClient:
         def __init__(self, *args, **kwargs):
@@ -239,6 +294,7 @@ class ReadinessTests(unittest.IsolatedAsyncioTestCase):
         graph.local_model_base_url = "http://127.0.0.1:11435/v1"
         graph.active_namespace_store = SimpleNamespace(read=lambda _namespace: "active-ns")
         graph.index = SimpleNamespace(describe_index_stats=lambda: {"namespaces": namespaces})
+        graph.embeddings = SimpleNamespace(is_loaded=False)
         return graph
 
     async def test_readiness_requires_the_active_corpus(self):
@@ -249,7 +305,7 @@ class ReadinessTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             readiness,
-            {"pinecone": True, "local_model": True, "active_corpus": True},
+            {"pinecone": True, "local_model": True, "active_corpus": True, "embeddings": True},
         )
 
     async def test_readiness_fails_when_the_active_corpus_is_empty(self):

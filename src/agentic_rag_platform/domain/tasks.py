@@ -170,3 +170,8 @@ class TaskResponse(BaseModel):
     artifact_refs: list[str]
     result: TaskResult
     rendered_output: Optional[str] = None
+    # Telemetry signals (M2/M3): chunks retrieved before citation
+    # deduplication, and the critic outcome when a critic actually ran.
+    # None means "not measured / no critic" rather than a zero/false.
+    retrieved_chunk_count: Optional[int] = None
+    critic_passed: Optional[bool] = None

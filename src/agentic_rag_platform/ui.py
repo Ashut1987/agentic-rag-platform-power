@@ -2,19 +2,27 @@ import os
 
 import httpx
 import streamlit as st
+from dotenv import load_dotenv
 
-st.set_page_config(
-    page_title="Agentic RAG Portfolio Workspace Dashboard", page_icon="🤖", layout="wide"
-)
+load_dotenv()
 
-st.title("🤖 Ashutosh Tiwari Profile - Agentic RAG Assistant")
-st.subheader(
-    "Query your verified resume portfolio databank with real-time Self-RAG factual correction loops."
-)
+UI_TITLE = os.getenv("UI_TITLE", "Agentic RAG Assistant")
+UI_SUBTITLE = os.getenv("UI_SUBTITLE", "Ask questions over the indexed document collection.")
+UI_CHAT_PLACEHOLDER = os.getenv("UI_CHAT_PLACEHOLDER", "Ask a question...")
+
+st.set_page_config(page_title=UI_TITLE, page_icon="🤖", layout="wide")
+
+st.title(f"🤖 {UI_TITLE}")
+st.subheader(UI_SUBTITLE)
 
 # Set target backend API coordinator mapping link
 API_URL = os.getenv("API_URL", "http://127.0.0.1:8000/api/v1/query")
 MONITORING_API_URL = os.getenv("MONITORING_API_URL", "http://127.0.0.1:8000/api/v1/monitoring")
+MONITORING_API_KEY = os.getenv("MONITORING_API_KEY", "")
+
+
+def _monitoring_headers() -> dict:
+    return {"X-API-Key": MONITORING_API_KEY} if MONITORING_API_KEY else {}
 
 
 def render_monitoring_dashboard() -> None:
@@ -32,6 +40,7 @@ def render_monitoring_dashboard() -> None:
             response = client.get(
                 f"{MONITORING_API_URL}/summary",
                 params={"days": days},
+                headers=_monitoring_headers(),
                 timeout=10.0,
             )
         response.raise_for_status()
@@ -90,14 +99,13 @@ def render_monitoring_dashboard() -> None:
 
 
 def render_feedback_controls() -> None:
-    for chat in reversed(st.session_state.chat_history):
+    # Every unrated assistant answer can be rated, not just the latest (L2).
+    for chat in st.session_state.chat_history:
         request_id = chat.get("request_id")
-        if chat.get("role") != "assistant" or not request_id:
+        if chat.get("role") != "assistant" or not request_id or chat.get("rating"):
             continue
-        if chat.get("rating"):
-            return
 
-        st.caption("Was the latest answer helpful?")
+        st.caption("Was this answer helpful?")
         helpful, not_helpful = st.columns(2)
         rating = None
         if helpful.button("👍 Helpful", key=f"rating_up_{request_id}"):
@@ -111,6 +119,7 @@ def render_feedback_controls() -> None:
                     response = client.post(
                         f"{MONITORING_API_URL}/ratings",
                         json={"request_id": request_id, "rating": rating},
+                        headers=_monitoring_headers(),
                         timeout=10.0,
                     )
                 response.raise_for_status()
@@ -118,7 +127,6 @@ def render_feedback_controls() -> None:
                 st.rerun()
             except httpx.HTTPError:
                 st.error("Could not save your rating. Please try again.")
-        return
 
 
 selected_view = st.sidebar.radio("View", ["Chat", "Monitoring"])
@@ -136,9 +144,7 @@ for chat in st.session_state.chat_history:
         st.write(chat["text"])
 
 # Target prompt workspace text collection bar
-user_prompt = st.chat_input(
-    "Ask anything about Ashutosh's cloud architecture expertise, metrics, or certifications..."
-)
+user_prompt = st.chat_input(UI_CHAT_PLACEHOLDER)
 
 if user_prompt:
     # 1. Print human message entry immediately to the screen

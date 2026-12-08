@@ -8,11 +8,12 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
-from agentic_rag_platform.api import app
+from agentic_rag_platform.api import RequestIdFilter, app, request_id_var
 from agentic_rag_platform.application.workflows import (
     TaskExecutionError,
     TaskWorkflowRegistry,
     WorkflowMode,
+    WorkflowStep,
     build_task_registry,
     render_markdown,
 )
@@ -118,6 +119,8 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, "completed")
         self.assertEqual(response.result.answer, "The project ends in June.")
         self.assertEqual(response.sources[0].chunk_id, "chunk-1")
+        self.assertEqual(response.retrieved_chunk_count, 1)
+        self.assertTrue(response.critic_passed)
         self.assertIn("## Sources", response.rendered_output)
         agent_system.generator_llm.ainvoke.assert_not_called()
         agent_system.critic_llm.ainvoke.assert_not_called()
@@ -140,6 +143,44 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(TaskExecutionError):
             await registry.execute(request)
+
+    def test_registry_rejects_duplicate_or_blank_step_names(self):
+        registry = TaskWorkflowRegistry()
+
+        async def handler(_request):
+            raise AssertionError("must not run")
+
+        with self.assertRaises(ValueError):
+            registry.register(
+                "dup",
+                WorkflowMode.FUNCTION_ONLY,
+                handler,
+                (
+                    WorkflowStep("one", WorkflowMode.FUNCTION_ONLY),
+                    WorkflowStep("one", WorkflowMode.FUNCTION_ONLY),
+                ),
+            )
+        with self.assertRaises(ValueError):
+            registry.register(
+                "blank",
+                WorkflowMode.FUNCTION_ONLY,
+                handler,
+                (WorkflowStep("  ", WorkflowMode.FUNCTION_ONLY),),
+            )
+
+    def test_registry_rejects_mode_mismatch_with_declared_steps(self):
+        registry = TaskWorkflowRegistry()
+
+        async def handler(_request):
+            raise AssertionError("must not run")
+
+        with self.assertRaises(ValueError):
+            registry.register(
+                "mismatch",
+                WorkflowMode.FUNCTION_ONLY,
+                handler,
+                (WorkflowStep("generate", WorkflowMode.LLM_ONLY),),
+            )
 
     async def test_extraction_uses_user_query_and_one_llm_call(self):
         class FakeRetrievalExecutor:
@@ -287,6 +328,8 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(response.result.comparisons[0].values["new.txt"], "July")
+        self.assertEqual(response.retrieved_chunk_count, 2)
+        self.assertTrue(response.critic_passed)
         self.assertEqual(len(response.sources), 2)
         self.assertEqual(
             [request["source"] for request in retrieval.requests],
@@ -433,6 +476,38 @@ class TaskApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.status_code, 422)
         dashboard = read_dashboard_metrics()
         self.assertEqual(dashboard["summary"]["total_requests"], 2)
+
+    async def test_monitoring_requires_api_key_when_configured(self):
+        transport = httpx.ASGITransport(app=app)
+        with patch.dict(os.environ, {"MONITORING_API_KEY": "test-secret"}):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                unauthorized = await client.get("/api/v1/monitoring/summary")
+                authorized = await client.get(
+                    "/api/v1/monitoring/summary",
+                    headers={"X-API-Key": "test-secret"},
+                )
+
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual(authorized.status_code, 200)
+
+    def test_request_id_filter_uses_the_context_variable(self):
+        import logging
+
+        token = request_id_var.set("abc123")
+        try:
+            record = logging.LogRecord(
+                name="test",
+                level=logging.INFO,
+                pathname=__file__,
+                lineno=1,
+                msg="hello",
+                args=(),
+                exc_info=None,
+            )
+            self.assertTrue(RequestIdFilter().filter(record))
+            self.assertEqual(record.request_id, "abc123")
+        finally:
+            request_id_var.reset(token)
 
     async def test_telemetry_failure_does_not_fail_the_request(self):
         class FakeRegistry:
