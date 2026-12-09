@@ -208,8 +208,15 @@ the graph; the embedding provider applies catalog query/passage prefixes
 and normalization. PR-B extracts retrieval+rerank into a profile-driven
 `RetrievalService` (graph nodes delegate; spans carry
 `retrieval.profile`/`chunking.strategy`; stamped-vector profile
-mismatches fail explicitly). Remaining follow-ups:
-PostgreSQL+pgvector adapter, hybrid retrieval, BGE-M3 adapter
-and cross-encoder reranker with contract tests (PR-C), the offline
+mismatches fail explicitly). PR-C adds the pgvector `VectorStore`
+adapter (dense HNSW + Postgres full-text keyword leg behind the
+optional `KeywordSearchStore` capability), hybrid dense+keyword
+retrieval fused with reciprocal-rank fusion in `RetrievalService`
+(dense-only fallback for Pinecone), a `RerankerProvider` port
+(lexical baseline, lazy cross-encoder adapter for allowlisted BGE
+rerankers), and BGE-M3 as an allowlisted embedding option — all
+selected by profile/settings (`VECTOR_STORE=pgvector` +
+`POSTGRES_DSN`). Remaining follow-ups: parent expansion and live
+Postgres validation of the pgvector adapter, the offline
 evaluation sweep (PR-D), then durable async job execution.
 

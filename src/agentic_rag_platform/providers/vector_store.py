@@ -40,6 +40,28 @@ class VectorStore(Protocol):
     def ping(self) -> bool: ...
 
 
+@runtime_checkable
+class KeywordSearchStore(Protocol):
+    """Optional capability: keyword (lexical) retrieval beside dense search.
+
+    Stores that cannot do keyword search (e.g. Pinecone) simply do not
+    implement this; RetrievalService falls back to dense-only for hybrid
+    profiles against such stores. The pgvector adapter implements it
+    with Postgres full-text search (Milestone 3 PR-C).
+    """
+
+    def keyword_query(
+        self,
+        text: str,
+        *,
+        top_k: int,
+        namespace: str,
+        filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return normalized matches: {id, score, metadata}."""
+        ...
+
+
 class PineconeVectorStore:
     """VectorStore adapter backed by a Pinecone index."""
 
@@ -204,3 +226,22 @@ class PineconeVectorStore:
         except Exception as error:  # noqa: BLE001 - readiness probe
             logger.warning("Vector store readiness check failed (%s).", type(error).__name__)
             return False
+
+
+def build_vector_store(settings: Any) -> Any:
+    """Build the configured VectorStore adapter (Pinecone or pgvector)."""
+    backend = (getattr(settings, "vector_store_backend", "pinecone") or "pinecone").lower()
+    if backend == "pgvector":
+        dsn = getattr(settings, "postgres_dsn", None)
+        if not dsn:
+            raise ConfigurationError("POSTGRES_DSN must be configured for VECTOR_STORE=pgvector.")
+        from .pgvector_store import PgVectorStore
+
+        return PgVectorStore(dsn)
+    if backend != "pinecone":
+        raise ConfigurationError("vector_store_backend must be 'pinecone' or 'pgvector'.")
+    return PineconeVectorStore(
+        index_name=settings.index_name,
+        region=settings.pinecone_region,
+        api_key=settings.pinecone_api_key,
+    )

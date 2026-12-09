@@ -1,12 +1,14 @@
-"""RetrievalService: profile-driven retrieval + reranking (Milestone 3 PR-B).
+"""RetrievalService: profile-driven retrieval + reranking (Milestone 3 PR-B/C).
 
 Extracted from the LangGraph nodes in ``graph.py`` so retrieval can be
-exercised offline (evaluation sweeps, PR-D) without the agent cycle, and
-so PR-C can add hybrid fusion / cross-encoder reranking behind the same
-seams. Behaviour is identical to the former node implementations:
-dense candidate retrieval with dedupe, optional score threshold, then
-lexical (or no) reranking bounded by final_k and the profile's context
-token budget.
+exercised offline (evaluation sweeps, PR-D) without the agent cycle.
+Dense candidate retrieval (optional score threshold) is followed by the
+profile's reranker (none / lexical / cross-encoder via
+``providers.reranking``), bounded by final_k and the profile's context
+token budget. Hybrid profiles additionally fuse a keyword leg with
+reciprocal-rank fusion when the store implements the optional
+``KeywordSearchStore`` capability (pgvector, PR-C); dense-only stores
+fall back to dense results.
 
 Profile agreement: vectors are stamped with the retrieval profile that
 produced them at ingestion time. A stamped chunk whose profile differs
@@ -16,12 +18,17 @@ unverifiable.
 """
 
 import asyncio
-import re
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, TypedDict
 
 from ..config import ConfigurationError
 from ..domain.profiles import RetrievalProfile
+from ..providers.reranking import RerankerProvider, build_reranker
+
+logger = logging.getLogger(__name__)
+
+_RRF_K = 60
 
 
 class RetrievedChunk(TypedDict):
@@ -45,6 +52,11 @@ class RetrievalService:
     active_namespace_store: Any
     namespace: str
     profile: Optional[RetrievalProfile] = None
+    reranker: Optional[RerankerProvider] = None
+
+    def __post_init__(self) -> None:
+        if self.reranker is None and self.profile is not None:
+            self.reranker = build_reranker(self.profile)
 
     @property
     def candidate_k(self) -> int:
@@ -66,6 +78,46 @@ class RetrievalService:
                 "(agentic-rag-ingest) or select the matching RETRIEVAL_PROFILE."
             )
 
+    def _normalize_match(self, match: Dict[str, Any]) -> Optional[RetrievedChunk]:
+        metadata = match.get("metadata") or {}
+        self._validate_stamped_profile(metadata)
+        content = metadata.get("content")
+        if not content:
+            return None
+        return {
+            "id": str(match.get("id", "")),
+            "doc_id": str(metadata.get("doc_id", "")),
+            "doc_version": str(metadata.get("doc_version", "")),
+            "content": str(content),
+            "source": str(metadata.get("source", "unknown")),
+            "title": str(metadata.get("title", metadata.get("source", "unknown"))),
+            "document_type": str(metadata.get("document_type", "")),
+            "date": str(metadata.get("date", "")),
+            "section": str(metadata.get("section", "")),
+            "chunk_index": int(metadata.get("chunk_index", 0)),
+            "score": float(match.get("score") or 0.0),
+        }
+
+    @staticmethod
+    def _metadata_filter(
+        document_type: Optional[str], source: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        metadata_filter: Dict[str, Any] = {}
+        if document_type:
+            metadata_filter["document_type"] = {"$eq": document_type}
+        if source:
+            metadata_filter["source"] = {"$eq": source}
+        return metadata_filter or None
+
+    @staticmethod
+    def _dedupe(chunks: List[RetrievedChunk]) -> List[RetrievedChunk]:
+        by_id: Dict[str, RetrievedChunk] = {}
+        for chunk in chunks:
+            previous = by_id.get(chunk["id"])
+            if previous is None or chunk["score"] > previous["score"]:
+                by_id[chunk["id"]] = chunk
+        return sorted(by_id.values(), key=lambda chunk: chunk["score"], reverse=True)
+
     async def retrieve(
         self,
         sub_queries: List[str],
@@ -73,22 +125,37 @@ class RetrievalService:
         document_type: Optional[str] = None,
         source: Optional[str] = None,
     ) -> List[RetrievedChunk]:
-        chunks_by_id: Dict[str, RetrievedChunk] = {}
         active_namespace = self.active_namespace_store.read(self.namespace)
+        metadata_filter = self._metadata_filter(document_type, source)
+        dense_chunks = await self._dense_retrieve(
+            sub_queries, active_namespace=active_namespace, metadata_filter=metadata_filter
+        )
+        if self.profile is None or self.profile.retrieval.mode != "hybrid":
+            return dense_chunks
+        keyword_chunks = await self._keyword_retrieve(
+            sub_queries, active_namespace=active_namespace, metadata_filter=metadata_filter
+        )
+        if not keyword_chunks:
+            return dense_chunks
+        return self._fuse_rrf(dense_chunks, keyword_chunks)
+
+    async def _dense_retrieve(
+        self,
+        sub_queries: List[str],
+        *,
+        active_namespace: str,
+        metadata_filter: Optional[Dict[str, Any]],
+    ) -> List[RetrievedChunk]:
         score_threshold = self.profile.retrieval.score_threshold if self.profile else None
+        collected: List[RetrievedChunk] = []
         for sub_query in sub_queries:
             query_vector = await asyncio.to_thread(self.embeddings.embed_query, sub_query)
-            metadata_filter: Dict[str, Any] = {}
-            if document_type:
-                metadata_filter["document_type"] = {"$eq": document_type}
-            if source:
-                metadata_filter["source"] = {"$eq": source}
             matches = await asyncio.to_thread(
                 self.vector_store.query,
                 query_vector,
                 top_k=self.candidate_k,
                 namespace=active_namespace,
-                filter=metadata_filter or None,
+                filter=metadata_filter,
             )
             for match in matches:
                 if (
@@ -96,42 +163,70 @@ class RetrievalService:
                     and float(match.get("score") or 0.0) < score_threshold
                 ):
                     continue
-                metadata = match.get("metadata") or {}
-                self._validate_stamped_profile(metadata)
-                content = metadata.get("content")
-                if not content:
-                    continue
-                chunk_id = str(match.get("id", ""))
-                chunk: RetrievedChunk = {
-                    "id": chunk_id,
-                    "doc_id": str(metadata.get("doc_id", "")),
-                    "doc_version": str(metadata.get("doc_version", "")),
-                    "content": str(content),
-                    "source": str(metadata.get("source", "unknown")),
-                    "title": str(metadata.get("title", metadata.get("source", "unknown"))),
-                    "document_type": str(metadata.get("document_type", "")),
-                    "date": str(metadata.get("date", "")),
-                    "section": str(metadata.get("section", "")),
-                    "chunk_index": int(metadata.get("chunk_index", 0)),
-                    "score": float(match.get("score") or 0.0),
-                }
-                previous = chunks_by_id.get(chunk_id)
-                if previous is None or chunk["score"] > previous["score"]:
-                    chunks_by_id[chunk_id] = chunk
-        return sorted(chunks_by_id.values(), key=lambda chunk: chunk["score"], reverse=True)
+                chunk = self._normalize_match(match)
+                if chunk is not None:
+                    collected.append(chunk)
+        return self._dedupe(collected)
+
+    async def _keyword_retrieve(
+        self,
+        sub_queries: List[str],
+        *,
+        active_namespace: str,
+        metadata_filter: Optional[Dict[str, Any]],
+    ) -> List[RetrievedChunk]:
+        keyword_query = getattr(self.vector_store, "keyword_query", None)
+        if not callable(keyword_query):
+            logger.warning(
+                "Hybrid profile requested but vector store %s has no keyword leg; "
+                "falling back to dense-only retrieval.",
+                type(self.vector_store).__name__,
+            )
+            return []
+        collected: List[RetrievedChunk] = []
+        for sub_query in sub_queries:
+            matches = await asyncio.to_thread(
+                keyword_query,
+                sub_query,
+                top_k=self.candidate_k,
+                namespace=active_namespace,
+                filter=metadata_filter,
+            )
+            for match in matches:
+                chunk = self._normalize_match(match)
+                if chunk is not None:
+                    collected.append(chunk)
+        return self._dedupe(collected)
+
+    @staticmethod
+    def _fuse_rrf(
+        dense_chunks: List[RetrievedChunk], keyword_chunks: List[RetrievedChunk]
+    ) -> List[RetrievedChunk]:
+        fused: Dict[str, RetrievedChunk] = {}
+        scores: Dict[str, float] = {}
+        for ranking in (dense_chunks, keyword_chunks):
+            for rank, chunk in enumerate(ranking):
+                chunk_id = chunk["id"]
+                scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (_RRF_K + rank + 1)
+                fused.setdefault(chunk_id, chunk)
+        combined = [{**chunk, "score": scores[chunk["id"]]} for chunk in fused.values()]
+        combined.sort(key=lambda chunk: chunk["score"], reverse=True)
+        return combined
 
     async def rerank(self, active_query: str, chunks: List[RetrievedChunk]) -> List[RetrievedChunk]:
         ranked_chunks = list(chunks)
-        if self.profile is None or self.profile.reranking.strategy == "lexical":
-            # Lexical reranking follows the (possibly rewritten) query that
-            # produced these candidates, not necessarily the original query.
-            query_terms = set(re.findall(r"\w+", active_query.lower()))
-            rescored = []
-            for chunk in ranked_chunks:
-                content_terms = set(re.findall(r"\w+", chunk["content"].lower()))
-                lexical_overlap = len(query_terms & content_terms) / max(len(query_terms), 1)
-                rescored.append({**chunk, "score": chunk["score"] + 0.25 * lexical_overlap})
-            ranked_chunks = rescored
+        candidate_n = self.profile.reranking.candidate_n if self.profile else None
+        if candidate_n is not None:
+            ranked_chunks = ranked_chunks[:candidate_n]
+        reranker = self.reranker
+        if reranker is None and self.profile is None:
+            from ..providers.reranking import LexicalReranker
+
+            reranker = LexicalReranker()
+        if reranker is not None:
+            # Reranking follows the (possibly rewritten) query that produced
+            # these candidates, not necessarily the original user query.
+            ranked_chunks = await asyncio.to_thread(reranker.rerank, active_query, ranked_chunks)
         ranked_chunks.sort(key=lambda chunk: chunk["score"], reverse=True)
 
         selected: List[RetrievedChunk] = []

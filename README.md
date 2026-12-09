@@ -14,7 +14,7 @@ src/agentic_rag_platform/
   config.py           Central typed settings (validated at startup)
   domain/             Typed task contracts
   application/        Bounded workflow registry and orchestration
-  providers/          VectorStore / EmbeddingProvider / LLMProvider ports and adapters
+  providers/          VectorStore (Pinecone/pgvector) / Embedding / LLM / Reranker ports and adapters
   retrieval/          LangGraph workflow + RetrievalService (profile-driven)
   ingestion/          Document parsing and staged ingestion
   observability/      OpenTelemetry tracing (OTLP export opt-in)

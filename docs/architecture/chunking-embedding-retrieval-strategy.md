@@ -4,7 +4,9 @@ Status: proposed design, 8 December 2026 · Implemented incrementally
 starting with the platform-kernel ports (Milestone 3). PR-A (profiles,
 chunkers, registry, profile-driven ingestion/retrieval wiring) and PR-B
 (RetrievalService extraction) are implemented on
-`feature/platform-kernel-ports`; PR-C–D remain planned.
+`feature/platform-kernel-ports`, as is PR-C core (reranker port +
+cross-encoder, hybrid RRF fusion, pgvector adapter, BGE-M3 option);
+parent expansion, live Postgres validation, and PR-D remain planned.
 
 ## Thesis
 

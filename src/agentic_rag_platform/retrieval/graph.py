@@ -13,7 +13,7 @@ from ..config import ConfigurationError, PlatformSettings, load_settings
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..providers.embeddings import build_embedding_provider
 from ..providers.llm import build_openai_compatible_model
-from ..providers.vector_store import PineconeVectorStore
+from ..providers.vector_store import build_vector_store
 from ..retrieval_profiles import select_profile
 from ..storage.active_namespace import ActiveNamespaceStore
 from .service import RetrievalService, RetrievedChunk
@@ -120,7 +120,7 @@ def _trace_node(name: str, fn):
 class ProductionAgentGraph:
     def __init__(self, settings: Optional[PlatformSettings] = None) -> None:
         self.settings = settings or load_settings()
-        if not self.settings.pinecone_api_key:
+        if self.settings.vector_store_backend == "pinecone" and not self.settings.pinecone_api_key:
             raise ConfigurationError("PINECONE_API_KEY must be configured.")
 
         self.index_name = self.settings.index_name
@@ -128,19 +128,9 @@ class ProductionAgentGraph:
         self.active_namespace_store = ActiveNamespaceStore(self.settings.active_namespace_file)
         self.local_model_base_url = self.settings.local_model_base_url
         self.retrieval_profile = select_profile(self.settings)
-        if self.retrieval_profile.retrieval.mode != "dense":
-            raise ConfigurationError(
-                f"Retrieval profile {self.retrieval_profile.profile_id} requests "
-                f"{self.retrieval_profile.retrieval.mode!r} retrieval, which arrives "
-                "with the pgvector adapter (Milestone 3 PR-C); use a dense profile for now."
-            )
         # Lazy: the embedding model downloads/loads on first use, not at startup.
         self.embeddings = build_embedding_provider(self.retrieval_profile)
-        self.vector_store = PineconeVectorStore(
-            index_name=self.index_name,
-            region=self.settings.pinecone_region,
-            api_key=self.settings.pinecone_api_key,
-        )
+        self.vector_store = build_vector_store(self.settings)
         self.retrieval_service = RetrievalService(
             vector_store=self.vector_store,
             embeddings=self.embeddings,

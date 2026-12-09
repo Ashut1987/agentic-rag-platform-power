@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 ChunkingStrategy = Literal["recursive", "structure-aware"]
 ChunkSizeUnit = Literal["tokens", "chars"]
 RetrievalMode = Literal["dense", "hybrid"]
-RerankStrategy = Literal["none", "lexical"]
+RerankStrategy = Literal["none", "lexical", "cross-encoder"]
 
 # Governed dial values (see the accelerator plan, section 9.2). Ranges are
 # enforced as allowlists so a client profile stays elastic without becoming
@@ -132,10 +132,38 @@ class RetrievalSpec(BaseModel):
         return self
 
 
+@dataclass(frozen=True)
+class RerankerModelSpec:
+    """Platform-owned facts about an allowlisted cross-encoder reranker."""
+
+    max_input_tokens: int
+
+
+# Cross-encoder allowlist (same hard-constraint pattern as embeddings).
+RERANKER_CATALOG: dict[str, RerankerModelSpec] = {
+    "BAAI/bge-reranker-base": RerankerModelSpec(max_input_tokens=512),
+    "BAAI/bge-reranker-v2-m3": RerankerModelSpec(max_input_tokens=8192),
+}
+
+
 class RerankingSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     strategy: RerankStrategy = "lexical"
+    model: Optional[str] = None
+    candidate_n: Optional[int] = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_model(self) -> "RerankingSpec":
+        if self.strategy == "cross-encoder":
+            if not self.model or self.model not in RERANKER_CATALOG:
+                allowed = ", ".join(sorted(RERANKER_CATALOG))
+                raise ValueError(
+                    f"cross-encoder reranking requires an allowlisted model ({allowed})."
+                )
+        elif self.model is not None:
+            raise ValueError("reranking.model is only allowed with the cross-encoder strategy.")
+        return self
 
 
 _NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")

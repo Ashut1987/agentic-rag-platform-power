@@ -7,6 +7,8 @@ pydantic>=2.14.4,<3
 
 # Retrieval, graph orchestration, and model clients
 pinecone[grpc]>=10.3.0,<11
+psycopg[binary]>=3.2,<4
+pgvector>=0.3,<0.5
 langchain-core>=1.9.0,<2
 langgraph>=1.2.25,<2
 langchain-openai>=1.8.6,<2
