@@ -173,7 +173,14 @@ allowlist and the rule that chunks never exceed the embedding model's
 input limit — always apply. Switching profiles that change the embedding
 model or chunking requires a re-ingest (`agentic-rag-ingest`) into a new
 staged namespace; the previous active corpus is retained until the new
-one validates. See
+one validates. Retrieval quality can be measured offline against a
+golden set (Recall@k, MRR, nDCG, latency — no LLM generation involved):
+
+```powershell
+agentic-rag-evaluate --golden-file tests\fixtures\golden-set.json
+```
+
+See
 [chunking/embedding/retrieval strategy](./docs/architecture/chunking-embedding-retrieval-strategy.md).
 
 ## Current scope and next milestones

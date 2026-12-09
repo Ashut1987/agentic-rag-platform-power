@@ -218,5 +218,9 @@ rerankers), and BGE-M3 as an allowlisted embedding option — all
 selected by profile/settings (`VECTOR_STORE=pgvector` +
 `POSTGRES_DSN`). Remaining follow-ups: parent expansion and live
 Postgres validation of the pgvector adapter, the offline
-evaluation sweep (PR-D), then durable async job execution.
+evaluation sweep (PR-D: golden-set harness in
+`evaluation/` reporting Recall@k, candidate recall, MRR, nDCG@k,
+hit rate, and latency percentiles over `RetrievalService`, with a
+starter golden set in `tests/fixtures/golden-set.json`),
+then durable async job execution.
 
