@@ -252,7 +252,14 @@ auth-enabled modes; the synchronous task path remains available.
 Hardening follow-ups since: telemetry is tenant-scoped (tenant_id column
 with in-place migration, tenant-filtered dashboard/ratings, principal
 recorded by middleware), and terminal job payloads/results are scrubbed
-after `JOB_PAYLOAD_RETENTION_DAYS` (worker-enforced purge). Remaining:
-UI login flow, Postgres RLS policies, quotas/rate limits, backups,
-split API/UI images.
+after `JOB_PAYLOAD_RETENTION_DAYS` (worker-enforced purge). Final bits:
+Streamlit login flow (probe /auth/me, form login, refresh-on-401, logout;
+API-key mode unchanged), Postgres RLS policies on `document_chunks`
+(`deploy/postgres-rls.sql`, per-transaction `app.tenant_namespace` set by
+PgVectorStore; live-validated cross-namespace blocking), per-tenant/IP
+rate limiting (`RATE_LIMIT_PER_MINUTE`, stricter login throttle), a
+backup/restore runbook (`docs/runbooks/backup-restore.md`), and split
+API/UI Docker images (multi-stage targets; UI image verified at 876MB
+with no torch). Remaining: multi-replica rate limiting (Redis/DB-backed),
+ONNX embedding adapter, load/security testing.
 

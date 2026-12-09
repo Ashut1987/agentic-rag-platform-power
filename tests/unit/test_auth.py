@@ -8,6 +8,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from agentic_rag_platform.auth.passwords import hash_password, verify_password
+from agentic_rag_platform.auth.rate_limit import RateLimiter
 from agentic_rag_platform.auth.service import AuthService, Principal
 from agentic_rag_platform.auth.store import AppDbStore
 from agentic_rag_platform.config import ConfigurationError, PlatformSettings
@@ -192,6 +193,19 @@ class SettingsAndDependencyTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as caught:
                     api.get_principal(SimpleNamespace(headers={}))
         self.assertEqual(caught.exception.status_code, 401)
+
+
+class RateLimiterTests(unittest.TestCase):
+    def test_window_limit_and_expiry(self):
+        limiter = RateLimiter()
+        self.assertTrue(limiter.allow("k", 2, now=1000.0))
+        self.assertTrue(limiter.allow("k", 2, now=1001.0))
+        self.assertFalse(limiter.allow("k", 2, now=1002.0))
+        self.assertTrue(limiter.allow("other", 2, now=1002.0))
+        self.assertTrue(limiter.allow("k", 2, now=1061.0))
+
+    def test_zero_limit_disables(self):
+        self.assertTrue(RateLimiter().allow("k", 0, now=1000.0))
 
 
 class CliTests(unittest.TestCase):

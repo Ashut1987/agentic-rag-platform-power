@@ -1,4 +1,5 @@
 import os
+import time
 
 import httpx
 import streamlit as st
@@ -19,17 +20,151 @@ st.subheader(UI_SUBTITLE)
 API_URL = os.getenv("API_URL", "http://127.0.0.1:8000/api/v1/query")
 MONITORING_API_URL = os.getenv("MONITORING_API_URL", "http://127.0.0.1:8000/api/v1/monitoring")
 MONITORING_API_KEY = os.getenv("MONITORING_API_KEY", "")
-# Auth-enabled modes: a scoped API key identifies the UI's service client.
+# Auth-enabled modes: a scoped API key identifies the UI's service client,
+# or a human logs in (JWT stored only in this browser session).
 ASSISTANT_API_KEY = os.getenv("ASSISTANT_API_KEY", "")
+ASSISTANT_API_URL = os.getenv(
+    "ASSISTANT_API_URL",
+    API_URL.removesuffix("/api/v1/query") or "http://127.0.0.1:8000",
+)
+
+
+def _auth_headers() -> dict:
+    if ASSISTANT_API_KEY:
+        return {"X-API-Key": ASSISTANT_API_KEY}
+    headers: dict = {}
+    access_token = st.session_state.get("access_token")
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+    tenant_slug = st.session_state.get("tenant_slug")
+    if tenant_slug:
+        headers["X-Tenant-Id"] = tenant_slug
+    return headers
 
 
 def _assistant_headers() -> dict:
-    return {"X-API-Key": ASSISTANT_API_KEY} if ASSISTANT_API_KEY else {}
+    return _auth_headers()
 
 
 def _monitoring_headers() -> dict:
-    key = ASSISTANT_API_KEY or MONITORING_API_KEY
-    return {"X-API-Key": key} if key else {}
+    headers = _auth_headers()
+    if headers:
+        return headers
+    return {"X-API-Key": MONITORING_API_KEY} if MONITORING_API_KEY else {}
+
+
+def _clear_tokens() -> None:
+    for key in ("access_token", "refresh_token", "tenant_slug", "auth_validated_at"):
+        st.session_state.pop(key, None)
+
+
+def _try_refresh() -> bool:
+    refresh_token = st.session_state.get("refresh_token")
+    if not refresh_token:
+        return False
+    try:
+        with httpx.Client(trust_env=False, proxy=None) as client:
+            response = client.post(
+                f"{ASSISTANT_API_URL}/auth/refresh",
+                json={"refresh_token": refresh_token},
+                timeout=10.0,
+            )
+    except httpx.HTTPError:
+        return False
+    if response.status_code != 200:
+        return False
+    payload = response.json()
+    st.session_state.access_token = payload["access_token"]
+    st.session_state.refresh_token = payload["refresh_token"]
+    return True
+
+
+def _render_login() -> None:
+    st.title(UI_TITLE)
+    st.subheader("Sign in")
+    with st.form("login_form"):
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+        tenant_slug = st.text_input("Tenant slug (optional, if you belong to several)")
+        submitted = st.form_submit_button("Sign in")
+    if submitted:
+        try:
+            with httpx.Client(trust_env=False, proxy=None) as client:
+                response = client.post(
+                    f"{ASSISTANT_API_URL}/auth/login",
+                    json={"email": email, "password": password},
+                    timeout=10.0,
+                )
+        except httpx.HTTPError:
+            st.error("Could not reach the assistant API. Check that it is running and retry.")
+            return
+        if response.status_code == 200:
+            payload = response.json()
+            st.session_state.access_token = payload["access_token"]
+            st.session_state.refresh_token = payload["refresh_token"]
+            if tenant_slug:
+                st.session_state.tenant_slug = tenant_slug.strip()
+            st.session_state.auth_validated_at = time.time()
+            st.rerun()
+        else:
+            detail = (
+                response.json().get("detail", "Sign-in failed.")
+                if response.headers.get("content-type", "").startswith("application/json")
+                else "Sign-in failed."
+            )
+            st.error(detail)
+
+
+def _ensure_authenticated() -> bool:
+    """Gate the app on login when the API requires auth.
+
+    Disabled-auth APIs answer /auth/me anonymously (200), so the probe
+    doubles as mode detection: disabled dev flow proceeds with no login,
+    enabled APIs get the sign-in form. ASSISTANT_API_KEY bypasses login.
+    """
+    if ASSISTANT_API_KEY:
+        return True
+
+    access_token = st.session_state.get("access_token")
+    validated_at = float(st.session_state.get("auth_validated_at", 0.0))
+    if access_token and time.time() - validated_at < 60:
+        return True
+
+    if access_token:
+        try:
+            with httpx.Client(trust_env=False, proxy=None) as client:
+                response = client.get(
+                    f"{ASSISTANT_API_URL}/auth/me",
+                    headers=_auth_headers(),
+                    timeout=10.0,
+                )
+        except httpx.HTTPError:
+            st.error("Could not reach the assistant API. Check that it is running and retry.")
+            return False
+        if response.status_code == 200:
+            st.session_state.auth_validated_at = time.time()
+            me_tenant = response.json().get("tenant_slug")
+            if me_tenant and not st.session_state.get("tenant_slug"):
+                st.session_state.tenant_slug = me_tenant
+            return True
+        if not _try_refresh():
+            _clear_tokens()
+        else:
+            st.session_state.auth_validated_at = time.time()
+            return True
+    else:
+        # No token: an anonymous 200 from /auth/me means auth is disabled.
+        try:
+            with httpx.Client(trust_env=False, proxy=None) as client:
+                response = client.get(f"{ASSISTANT_API_URL}/auth/me", timeout=10.0)
+        except httpx.HTTPError:
+            st.error("Could not reach the assistant API. Check that it is running and retry.")
+            return False
+        if response.status_code == 200:
+            return True
+
+    _render_login()
+    return False
 
 
 def render_monitoring_dashboard() -> None:
@@ -136,6 +271,15 @@ def render_feedback_controls() -> None:
                 st.error("Could not save your rating. Please try again.")
 
 
+if not _ensure_authenticated():
+    st.stop()
+
+if st.session_state.get("access_token"):
+    if st.sidebar.button("Log out"):
+        _clear_tokens()
+        st.session_state.chat_history = []
+        st.rerun()
+
 selected_view = st.sidebar.radio("View", ["Chat", "Monitoring"])
 if selected_view == "Monitoring":
     render_monitoring_dashboard()
@@ -191,6 +335,14 @@ if user_prompt:
                                     f"- {source['title']} "
                                     f"({source['source']}, chunk {source['chunk_index']})"
                                 )
+                elif (
+                    response.status_code == 401
+                    and st.session_state.get("access_token")
+                    and not ASSISTANT_API_KEY
+                ):
+                    _clear_tokens()
+                    st.error("Your session expired. Please sign in again.")
+                    st.rerun()
                 else:
                     st.error(
                         f"The assistant could not complete this request "

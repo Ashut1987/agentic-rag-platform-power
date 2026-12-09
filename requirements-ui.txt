@@ -1,0 +1,4 @@
+# UI image dependencies (Streamlit client only — no torch/ML stack)
+httpx>=0.29.0,<0.30
+streamlit>=1.68.0,<2
+python-dotenv>=1.2.4,<2

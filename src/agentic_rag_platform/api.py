@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .application.workflows import TaskExecutionError, build_task_registry
+from .auth.rate_limit import RateLimiter
 from .auth.service import AuthService, Principal
 from .config import load_settings
 from .domain.tasks import (
@@ -252,9 +253,20 @@ def get_principal(request: Request) -> Principal:
     return principal
 
 
+_rate_limiter = RateLimiter()
+
+
 def require_scopes(*scopes: str):
-    def dep(principal: Principal = Depends(get_principal)) -> Principal:
+    def dep(
+        principal: Principal = Depends(get_principal),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> Principal:
         if "*" in principal.scopes or set(scopes) <= set(principal.scopes):
+            limit = load_settings().rate_limit_requests_per_minute
+            if limit > 0 and request is not None:
+                identity = principal.tenant_id or principal.user_id or "anonymous"
+                if not _rate_limiter.allow(f"{identity}:{request.url.path}", limit):
+                    raise HTTPException(status_code=429, detail="Rate limit exceeded.")
             return principal
         raise HTTPException(status_code=403, detail="Insufficient scopes.")
 
@@ -312,6 +324,9 @@ def _auth_service_or_503() -> AuthService:
 
 @app.post("/auth/login", response_model=TokenResponse)
 def login(payload: LoginRequest):
+    limit = load_settings().rate_limit_requests_per_minute
+    if limit > 0 and not _rate_limiter.allow(f"login:{payload.email.lower()}", min(limit, 10)):
+        raise HTTPException(status_code=429, detail="Too many login attempts.")
     try:
         return _auth_service_or_503().authenticate_password(payload.email, payload.password)
     except ValueError as error:

@@ -139,6 +139,11 @@ class PgVectorStore:
         fragment = sql.SQL("").join(clauses) if clauses else sql.SQL("")
         return fragment, params
 
+    @staticmethod
+    def _apply_tenant_context(cur: Any, namespace: str) -> None:
+        """Set the RLS tenant namespace for this transaction (deploy/postgres-rls.sql)."""
+        cur.execute("SELECT set_config('app.tenant_namespace', %s, true)", (namespace,))
+
     # -- data operations ------------------------------------------------------
 
     def upsert(self, vectors: Sequence[Mapping[str, Any]], namespace: str) -> None:
@@ -152,6 +157,7 @@ class PgVectorStore:
             for vector in vectors
         ]
         with self._session() as conn, conn.cursor() as cur:
+            self._apply_tenant_context(cur, namespace)
             cur.executemany(
                 sql.SQL(
                     "INSERT INTO {} (namespace, chunk_id, embedding, metadata) "
@@ -172,6 +178,7 @@ class PgVectorStore:
     ) -> List[Dict[str, Any]]:
         conditions, params = self._metadata_conditions(filter)
         with self._session() as conn, conn.cursor() as cur:
+            self._apply_tenant_context(cur, namespace)
             cur.execute(
                 sql.SQL(
                     "SELECT chunk_id, metadata, 1 - (embedding <=> %s::vector) AS score "
@@ -196,6 +203,7 @@ class PgVectorStore:
     ) -> List[Dict[str, Any]]:
         conditions, params = self._metadata_conditions(filter)
         with self._session() as conn, conn.cursor() as cur:
+            self._apply_tenant_context(cur, namespace)
             cur.execute(
                 sql.SQL(
                     "SELECT chunk_id, metadata, "
@@ -224,6 +232,7 @@ class PgVectorStore:
 
     def delete_namespace(self, namespace: str) -> None:
         with self._session() as conn, conn.cursor() as cur:
+            self._apply_tenant_context(cur, namespace)
             cur.execute(
                 sql.SQL("DELETE FROM {} WHERE namespace = %s").format(sql.Identifier(self._table)),
                 (namespace,),
@@ -231,6 +240,7 @@ class PgVectorStore:
 
     def namespace_vector_count(self, namespace: str) -> Optional[int]:
         with self._session() as conn, conn.cursor() as cur:
+            self._apply_tenant_context(cur, namespace)
             cur.execute(
                 sql.SQL("SELECT count(*) FROM {} WHERE namespace = %s").format(
                     sql.Identifier(self._table)

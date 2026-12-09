@@ -115,7 +115,8 @@ class PgVectorStoreTests(unittest.TestCase):
         )
 
         self.assertEqual(matches, [{"id": "chunk-1", "score": 0.91, "metadata": metadata}])
-        sql, params = conn.statements[0]
+        self.assertIn("set_config('app.tenant_namespace'", conn.statements[0][0])
+        sql, params = next(s for s in conn.statements if "<=>" in s[0])
         self.assertIn("embedding <=> %s::vector", sql)
         self.assertIn("metadata @> %s::jsonb", sql)
         self.assertIn("ns1", params)
@@ -129,7 +130,7 @@ class PgVectorStoreTests(unittest.TestCase):
         matches = store.keyword_query("metering", top_k=3, namespace="ns1")
 
         self.assertEqual(matches[0]["id"], "chunk-9")
-        sql, params = conn.statements[0]
+        sql, params = next(s for s in conn.statements if "plainto_tsquery" in s[0])
         self.assertIn("plainto_tsquery('simple', %s)", sql)
         self.assertEqual(params[0], "metering")
         self.assertEqual(params[-1], 3)
