@@ -34,3 +34,6 @@ phoenix.db
 # Private source documents and local exports
 data_source/
 exports/
+
+# Private AI/model chat records (local only, never commit)
+.chat-history/
