@@ -223,7 +223,10 @@ Postgres+pgvector integration test (`tests/integration/`, gated on
 (golden-set harness in `evaluation/` reporting Recall@k, candidate
 recall, MRR, nDCG@k, hit rate, and latency percentiles over
 `RetrievalService`, with a starter golden set in
-`tests/fixtures/golden-set.json`). Remaining follow-ups: durable
+`tests/fixtures/golden-set.json`), and the accelerator profiler MVP
+(`profiling/`: deterministic corpus fingerprint + rules-based selector
+emitting an advisory bootstrap-general delta with rationale, via
+`agentic-rag-profile-corpus`). Remaining follow-ups: durable
 async job execution and production hardening (auth/tenant isolation,
 distributed corpus state).
 

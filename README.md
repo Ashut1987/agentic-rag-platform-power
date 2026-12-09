@@ -180,6 +180,14 @@ golden set (Recall@k, MRR, nDCG, latency — no LLM generation involved):
 agentic-rag-evaluate --golden-file tests\fixtures\golden-set.json
 ```
 
+For client onboarding, a corpus profiler recommends profile dials from
+measured document signals plus optional structured requirement inputs
+(advisory only — a human approves the delta, then evaluation validates):
+
+```powershell
+agentic-rag-profile-corpus --data-dir data_source --requirement client-requirement.yaml
+```
+
 See
 [chunking/embedding/retrieval strategy](./docs/architecture/chunking-embedding-retrieval-strategy.md).
 
