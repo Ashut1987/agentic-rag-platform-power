@@ -49,8 +49,13 @@ class PlatformSettings:
     index_name: str = "agentic-rag-poc"
     pinecone_namespace: str = "portfolio-documents"
     active_namespace_file: Path = Path(".state/active_namespace.json")
-    # Embeddings
-    embedding_model: str = "all-MiniLM-L6-v2"
+    # Embeddings. Empty means the selected retrieval profile decides;
+    # from_env uses "" when EMBEDDING_MODEL is unset (see retrieval_profiles).
+    embedding_model: str = "intfloat/multilingual-e5-small"
+    # Retrieval profile (Milestone 3 PR-A). bootstrap-general is the
+    # optimized shipped default; clients override via RETRIEVAL_PROFILE.
+    retrieval_profile: str = "bootstrap-general"
+    retrieval_profiles_file: Path = Path("config/retrieval-profiles.yaml")
     # LLM (OpenAI-compatible endpoint)
     local_model_base_url: str = "http://127.0.0.1:11435/v1"
     local_model_api_key: str = "local-token-bypass"
@@ -80,6 +85,8 @@ class PlatformSettings:
             raise ConfigurationError("max_query_rewrites must not be negative.")
         if not 1 <= self.api_port <= 65535:
             raise ConfigurationError("api_port must be between 1 and 65535.")
+        if not self.retrieval_profile.strip():
+            raise ConfigurationError("retrieval_profile must not be blank.")
 
     @classmethod
     def from_env(cls) -> "PlatformSettings":
@@ -103,7 +110,12 @@ class PlatformSettings:
             active_namespace_file=Path(
                 os.getenv("ACTIVE_NAMESPACE_FILE", ".state/active_namespace.json")
             ).expanduser(),
-            embedding_model=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
+            embedding_model=os.getenv("EMBEDDING_MODEL", ""),
+            retrieval_profile=os.getenv("RETRIEVAL_PROFILE", "bootstrap-general").strip()
+            or "bootstrap-general",
+            retrieval_profiles_file=Path(
+                os.getenv("RETRIEVAL_PROFILES_FILE", "config/retrieval-profiles.yaml")
+            ).expanduser(),
             local_model_base_url=os.getenv(
                 "LOCAL_MODEL_BASE_URL", "http://127.0.0.1:11435/v1"
             ).rstrip("/"),

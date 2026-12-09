@@ -7,12 +7,13 @@ import docx2txt
 import pypdf
 from dotenv import load_dotenv
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from ..config import ConfigurationError, load_settings
-from ..providers.embeddings import HuggingFaceEmbeddingProvider
+from ..providers.embeddings import build_embedding_provider
 from ..providers.vector_store import PineconeVectorStore
+from ..retrieval_profiles import select_profile
 from ..storage.active_namespace import ActiveNamespaceStore
+from .chunkers import build_chunker
 
 load_dotenv()
 
@@ -110,6 +111,10 @@ def _make_vectors(chunks: Iterable[Document], embeddings: Any) -> List[dict]:
                     "document_type": metadata["document_type"],
                     "date": metadata["date"],
                     "section": metadata["section"],
+                    "parent_id": str(metadata.get("parent_id", "")),
+                    "retrieval_profile": str(metadata.get("retrieval_profile", "")),
+                    "profile_version": metadata.get("profile_version", ""),
+                    "chunking_strategy": str(metadata.get("chunking_strategy", "")),
                     "doc_id": metadata["doc_id"],
                     "doc_version": metadata["doc_version"],
                     "chunk_index": chunk_index,
@@ -147,11 +152,9 @@ def ingest() -> int:
     if not documents:
         raise ConfigurationError(f"No supported documents found in DATA_DIR: {data_dir}")
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000, chunk_overlap=200, length_function=len
-    )
-    chunks = splitter.split_documents(documents)
-    embeddings = HuggingFaceEmbeddingProvider(settings.embedding_model)
+    profile = select_profile(settings)
+    chunks = build_chunker(profile).split_documents(documents)
+    embeddings = build_embedding_provider(profile)
     dimension = embeddings.dimension()
     vectors = _make_vectors(chunks, embeddings)
     if not vectors:

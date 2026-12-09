@@ -1,7 +1,9 @@
 # Chunking, embedding, and retrieval strategy
 
 Status: proposed design, 8 December 2026 · Implemented incrementally
-starting with the platform-kernel ports (Milestone 3)
+starting with the platform-kernel ports (Milestone 3). PR-A (profiles,
+chunkers, registry, profile-driven ingestion/retrieval wiring) is
+implemented on `feature/platform-kernel-ports`; PR-B–D remain planned.
 
 ## Thesis
 
@@ -15,12 +17,13 @@ measurable corpus/question characteristics and confirmed by offline
 evaluation, instead of one global default baked into ingestion and
 graph code.
 
-Today's POC defaults illustrate why: ingestion splits every document
-with a fixed 1000-character / 200-overlap recursive splitter and
-embeds with `all-MiniLM-L6-v2`, whose 256-token input limit silently
-truncates longer chunks; retrieval always fetches top-8 dense matches
-and lexically reranks to top-5. Adequate for two small demo documents,
-wrong as a platform assumption.
+The former POC defaults illustrate why a fixed global default is not
+enough: ingestion split every document with a fixed 1000-character /
+200-overlap recursive splitter and embedded with `all-MiniLM-L6-v2`,
+whose 256-token input limit silently truncates longer chunks; retrieval
+always fetched top-8 dense matches and lexically reranked to top-5.
+Adequate for two small demo documents, wrong as a platform assumption.
+The shipped replacement default is `bootstrap-general` (PR-A).
 
 ## The deciding factors
 
@@ -66,12 +69,14 @@ believe without measurement.
 
 ## Implementation plan
 
-### PR-A — profiles and chunkers (no behaviour change)
+### PR-A — profiles and chunkers (shipped default: `bootstrap-general`)
 - `RetrievalProfile` config models (chunking, embedding, retrieval
   sections) with validation; file-based profile registry
   (`config/retrieval-profiles.yaml`) validated at startup, env selects
-  the default profile. Today's behaviour becomes the `legacy-fixed`
-  profile (recursive 1000/200, MiniLM, dense top-8 → lexical top-5).
+  the default profile. The shipped optimized default is
+  `bootstrap-general` (token-aware recursive 384/48, multilingual-e5-small,
+  dense candidate-20 → lexical final-5); the former char-sized/MiniLM POC
+  behaviour is retired as a shipped profile.
 - `Chunker` port with strategies: `RecursiveChunker` (current),
   `StructureAwareChunker` (heading/hierarchy boundaries, parent-child
   units with breadcrumbs). Chunk metadata gains `parent_id`,

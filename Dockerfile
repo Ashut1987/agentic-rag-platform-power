@@ -10,11 +10,18 @@ WORKDIR /app
 
 COPY requirements.txt ./
 
-RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir \
+# Torch in its own layer so a transient requirements/network failure does
+# not force a re-download of the large CPU wheel on retry. The pip cache
+# mount persists downloaded wheels across failed builds (unlike
+# --no-cache-dir), which matters on slow/flaky networks.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --retries 5 --timeout 120 --upgrade pip \
+    && python -m pip install --retries 5 --timeout 120 \
         --index-url https://download.pytorch.org/whl/cpu \
-        "torch==2.15.0+cpu" \
-    && python -m pip install --no-cache-dir -r requirements.txt
+        "torch==2.15.0+cpu"
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --retries 5 --timeout 120 -r requirements.txt
 
 # Apply Debian security updates and patched build-time packages so the
 # scanned image carries no fixed HIGH/CRITICAL vulnerabilities from the
@@ -22,14 +29,16 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
 # Also drop pip's vendored CycloneDX inventory: scanners import it as
 # installed packages and report a false-positive setuptools 70.3.0
 # (CVE-2025-47273) even though the installed setuptools is patched.
-RUN apt-get update \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --no-cache-dir --upgrade \
+    && python -m pip install --retries 5 --timeout 120 --upgrade \
         "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
     && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
 
 COPY pyproject.toml README.md ./
+COPY config ./config
 COPY src ./src
 
 RUN python -m pip install --no-cache-dir --no-deps . \

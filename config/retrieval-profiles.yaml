@@ -1,0 +1,27 @@
+# Retrieval profile registry (Milestone 3 PR-A).
+#
+# Profiles defined here overlay the built-in bootstrap-general (the
+# optimized shipped default) by name. A client deployment overrides only
+# the dials it cares about; unset dials inherit the profile defaults.
+# Platform hard constraints (embedding allowlist, token caps) still apply.
+#
+# Select one with RETRIEVAL_PROFILE in .env.
+profiles:
+  bootstrap-general:
+    name: bootstrap-general
+    version: 1
+    archetype: general
+    chunking:
+      strategy: recursive
+      size_unit: tokens
+      chunk_size: 384
+      overlap: 48
+    embedding:
+      model: intfloat/multilingual-e5-small
+    retrieval:
+      mode: dense
+      candidate_k: 20
+      final_k: 5
+    reranking:
+      strategy: lexical
+    max_context_tokens: 1800

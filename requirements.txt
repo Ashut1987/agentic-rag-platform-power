@@ -19,6 +19,7 @@ opentelemetry-sdk>=1.46,<2
 opentelemetry-exporter-otlp-proto-http>=1.46,<2
 
 # Local embeddings and document parsing
+pyyaml>=6.0.2,<7
 sentence-transformers>=6.3.0,<7
 pypdf>=7.2.0,<8
 docx2txt>=0.9,<0.10

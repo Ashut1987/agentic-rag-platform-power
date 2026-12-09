@@ -11,9 +11,10 @@ from langgraph.graph import END, StateGraph
 
 from ..config import ConfigurationError, PlatformSettings, load_settings
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
-from ..providers.embeddings import HuggingFaceEmbeddingProvider
+from ..providers.embeddings import build_embedding_provider
 from ..providers.llm import build_openai_compatible_model
 from ..providers.vector_store import PineconeVectorStore
+from ..retrieval_profiles import select_profile
 from ..storage.active_namespace import ActiveNamespaceStore
 
 load_dotenv()
@@ -131,8 +132,15 @@ class ProductionAgentGraph:
         self.namespace = self.settings.pinecone_namespace
         self.active_namespace_store = ActiveNamespaceStore(self.settings.active_namespace_file)
         self.local_model_base_url = self.settings.local_model_base_url
+        self.retrieval_profile = select_profile(self.settings)
+        if self.retrieval_profile.retrieval.mode != "dense":
+            raise ConfigurationError(
+                f"Retrieval profile {self.retrieval_profile.profile_id} requests "
+                f"{self.retrieval_profile.retrieval.mode!r} retrieval, which arrives "
+                "with the pgvector adapter (Milestone 3 PR-C); use a dense profile for now."
+            )
         # Lazy: the embedding model downloads/loads on first use, not at startup.
-        self.embeddings = HuggingFaceEmbeddingProvider(self.settings.embedding_model)
+        self.embeddings = build_embedding_provider(self.retrieval_profile)
         self.vector_store = PineconeVectorStore(
             index_name=self.index_name,
             region=self.settings.pinecone_region,
@@ -178,14 +186,22 @@ class ProductionAgentGraph:
                 metadata_filter["document_type"] = {"$eq": state["document_type"]}
             if state.get("source"):
                 metadata_filter["source"] = {"$eq": state["source"]}
+            profile = getattr(self, "retrieval_profile", None)
+            candidate_k = profile.retrieval.candidate_k if profile else 8
+            score_threshold = profile.retrieval.score_threshold if profile else None
             matches = await asyncio.to_thread(
                 self.vector_store.query,
                 query_vector,
-                top_k=8,
+                top_k=candidate_k,
                 namespace=active_namespace,
                 filter=metadata_filter or None,
             )
             for match in matches:
+                if (
+                    score_threshold is not None
+                    and float(match.get("score") or 0.0) < score_threshold
+                ):
+                    continue
                 metadata = match.get("metadata") or {}
                 content = metadata.get("content")
                 if not content:
@@ -213,17 +229,38 @@ class ProductionAgentGraph:
         return {"retrieved_documents": ordered_chunks}
 
     async def rerank_node(self, state: GraphState) -> Dict[str, Any]:
-        # Lexical reranking must follow the (possibly rewritten) query that
-        # produced these candidates, not the original user query.
-        active_query = state["sub_queries"][-1] if state.get("sub_queries") else state["query"]
-        query_terms = set(re.findall(r"\w+", active_query.lower()))
-        ranked_chunks = []
-        for chunk in state.get("retrieved_documents", []):
-            content_terms = set(re.findall(r"\w+", chunk["content"].lower()))
-            lexical_overlap = len(query_terms & content_terms) / max(len(query_terms), 1)
-            ranked_chunks.append({**chunk, "score": chunk["score"] + 0.25 * lexical_overlap})
+        profile = getattr(self, "retrieval_profile", None)
+        final_k = profile.retrieval.final_k if profile else 5
+        ranked_chunks = list(state.get("retrieved_documents", []))
+        if profile is None or profile.reranking.strategy == "lexical":
+            # Lexical reranking must follow the (possibly rewritten) query that
+            # produced these candidates, not the original user query.
+            active_query = state["sub_queries"][-1] if state.get("sub_queries") else state["query"]
+            query_terms = set(re.findall(r"\w+", active_query.lower()))
+            rescored = []
+            for chunk in ranked_chunks:
+                content_terms = set(re.findall(r"\w+", chunk["content"].lower()))
+                lexical_overlap = len(query_terms & content_terms) / max(len(query_terms), 1)
+                rescored.append({**chunk, "score": chunk["score"] + 0.25 * lexical_overlap})
+            ranked_chunks = rescored
         ranked_chunks.sort(key=lambda chunk: chunk["score"], reverse=True)
-        return {"reranked_documents": ranked_chunks[:5]}
+
+        selected: List[RetrievedChunk] = []
+        context_tokens = 0
+        max_context_tokens = profile.max_context_tokens if profile else None
+        for chunk in ranked_chunks:
+            if len(selected) >= final_k:
+                break
+            estimate = max(1, (len(chunk["content"]) + 3) // 4)
+            if (
+                max_context_tokens is not None
+                and selected
+                and context_tokens + estimate > max_context_tokens
+            ):
+                continue
+            selected.append(chunk)
+            context_tokens += estimate
+        return {"reranked_documents": selected}
 
     async def generation_node(self, state: GraphState) -> Dict[str, Any]:
         context = "\n\n".join(
