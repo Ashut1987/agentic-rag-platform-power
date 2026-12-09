@@ -216,11 +216,14 @@ retrieval fused with reciprocal-rank fusion in `RetrievalService`
 (lexical baseline, lazy cross-encoder adapter for allowlisted BGE
 rerankers), and BGE-M3 as an allowlisted embedding option — all
 selected by profile/settings (`VECTOR_STORE=pgvector` +
-`POSTGRES_DSN`). Remaining follow-ups: parent expansion and live
-Postgres validation of the pgvector adapter, the offline
-evaluation sweep (PR-D: golden-set harness in
-`evaluation/` reporting Recall@k, candidate recall, MRR, nDCG@k,
-hit rate, and latency percentiles over `RetrievalService`, with a
-starter golden set in `tests/fixtures/golden-set.json`),
-then durable async job execution.
+`POSTGRES_DSN`), plus candidate-pool parent expansion for
+structure-aware profiles in `RetrievalService` and a live
+Postgres+pgvector integration test (`tests/integration/`, gated on
+`TEST_PGVECTOR_DSN`). PR-D adds the offline evaluation sweep
+(golden-set harness in `evaluation/` reporting Recall@k, candidate
+recall, MRR, nDCG@k, hit rate, and latency percentiles over
+`RetrievalService`, with a starter golden set in
+`tests/fixtures/golden-set.json`). Remaining follow-ups: durable
+async job execution and production hardening (auth/tenant isolation,
+distributed corpus state).
 

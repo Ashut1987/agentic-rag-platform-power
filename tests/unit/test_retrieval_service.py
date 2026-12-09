@@ -12,7 +12,13 @@ from agentic_rag_platform.retrieval.graph import ProductionAgentGraph
 from agentic_rag_platform.retrieval.service import RetrievalService
 
 
-def _profile(**retrieval_overrides):
+def _profile(
+    *,
+    chunking_strategy="recursive",
+    reranking_strategy="lexical",
+    max_context_tokens=1800,
+    **retrieval_overrides,
+):
     retrieval = {"mode": "dense", "candidate_k": 40, "final_k": 5, "score_threshold": 0.5}
     retrieval.update(retrieval_overrides)
     return RetrievalProfile.model_validate(
@@ -21,15 +27,15 @@ def _profile(**retrieval_overrides):
             "version": 1,
             "archetype": "general",
             "chunking": {
-                "strategy": "recursive",
+                "strategy": chunking_strategy,
                 "size_unit": "tokens",
                 "chunk_size": 384,
                 "overlap": 48,
             },
             "embedding": {"model": "intfloat/multilingual-e5-small"},
             "retrieval": retrieval,
-            "reranking": {"strategy": "lexical"},
-            "max_context_tokens": 1800,
+            "reranking": {"strategy": reranking_strategy},
+            "max_context_tokens": max_context_tokens,
         }
     )
 
@@ -255,6 +261,71 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
         store = PineconeVectorStore.__new__(PineconeVectorStore)
 
         self.assertFalse(isinstance(store, KeywordSearchStore))
+
+    @staticmethod
+    def _chunk(content, score, parent_id):
+        return {
+            "id": content,
+            "doc_id": "d1",
+            "doc_version": "v1",
+            "content": content,
+            "source": "doc.txt",
+            "title": "doc",
+            "document_type": "txt",
+            "date": "",
+            "section": "",
+            "chunk_index": 0,
+            "score": score,
+            "parent_id": parent_id,
+            "chunking_strategy": "structure-aware",
+        }
+
+    async def test_parent_expansion_merges_sibling_chunks(self):
+        service = _service(
+            FakeVectorStore([]),
+            profile=_profile(chunking_strategy="structure-aware", reranking_strategy="none"),
+        )
+        chunks = [
+            self._chunk("Section A part one", 0.9, "d1:s0"),
+            self._chunk("Section A part two", 0.8, "d1:s0"),
+            self._chunk("Section B only", 0.7, "d1:s1"),
+        ]
+
+        ranked = await service.rerank("q", chunks)  # type: ignore[arg-type]
+
+        self.assertEqual(len(ranked), 2)
+        self.assertEqual(ranked[0]["content"], "Section A part one\n\nSection A part two")
+        self.assertEqual(ranked[1]["content"], "Section B only")
+
+    async def test_parent_expansion_respects_context_budget(self):
+        service = _service(
+            FakeVectorStore([]),
+            profile=_profile(
+                chunking_strategy="structure-aware",
+                reranking_strategy="none",
+                max_context_tokens=12,
+            ),
+        )
+        chunks = [
+            self._chunk("Section A part one", 0.9, "d1:s0"),
+            self._chunk("Section A part two", 0.8, "d1:s0"),
+            self._chunk("Section B only", 0.7, "d1:s1"),
+        ]
+
+        ranked = await service.rerank("q", chunks)  # type: ignore[arg-type]
+
+        self.assertEqual(len(ranked), 1)
+
+    async def test_recursive_profile_does_not_expand_parents(self):
+        service = _service(FakeVectorStore([]), profile=_profile(reranking_strategy="none"))
+        chunks = [
+            self._chunk("first chunk", 0.9, "d1"),
+            self._chunk("second chunk", 0.8, "d1"),
+        ]
+
+        ranked = await service.rerank("q", chunks)  # type: ignore[arg-type]
+
+        self.assertEqual([chunk["content"] for chunk in ranked], ["first chunk", "second chunk"])
 
     async def test_graph_nodes_delegate_to_service(self):
         graph = ProductionAgentGraph.__new__(ProductionAgentGraph)

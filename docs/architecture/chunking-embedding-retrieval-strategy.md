@@ -7,8 +7,8 @@ chunkers, registry, profile-driven ingestion/retrieval wiring) and PR-B
 `feature/platform-kernel-ports`, as is PR-C core (reranker port +
 cross-encoder, hybrid RRF fusion, pgvector adapter, BGE-M3 option),
 as is PR-D core (offline golden-set evaluation harness in
-`evaluation/`); parent expansion and live Postgres validation remain
-planned.
+`evaluation/`), including candidate-pool parent expansion and a live
+pgvector integration test (`tests/integration/`).
 
 ## Thesis
 

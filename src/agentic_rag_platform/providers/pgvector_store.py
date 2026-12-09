@@ -51,6 +51,10 @@ class PgVectorStore:
             from pgvector.psycopg import register_vector
 
             conn = psycopg.connect(self._dsn)
+            # The vector type must exist before adapters can be registered
+            # (fresh databases have no extension yet).
+            with conn.cursor() as cur:
+                cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             register_vector(conn)
         try:
             yield conn

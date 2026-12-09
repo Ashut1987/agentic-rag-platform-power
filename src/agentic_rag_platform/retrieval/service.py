@@ -43,6 +43,8 @@ class RetrievedChunk(TypedDict):
     section: str
     chunk_index: int
     score: float
+    parent_id: str
+    chunking_strategy: str
 
 
 @dataclass
@@ -96,6 +98,8 @@ class RetrievalService:
             "section": str(metadata.get("section", "")),
             "chunk_index": int(metadata.get("chunk_index", 0)),
             "score": float(match.get("score") or 0.0),
+            "parent_id": str(metadata.get("parent_id", "")),
+            "chunking_strategy": str(metadata.get("chunking_strategy", "")),
         }
 
     @staticmethod
@@ -228,6 +232,8 @@ class RetrievalService:
             # these candidates, not necessarily the original user query.
             ranked_chunks = await asyncio.to_thread(reranker.rerank, active_query, ranked_chunks)
         ranked_chunks.sort(key=lambda chunk: chunk["score"], reverse=True)
+        if self.profile is not None and self.profile.chunking.strategy == "structure-aware":
+            ranked_chunks = self._expand_parents(ranked_chunks)
 
         selected: List[RetrievedChunk] = []
         context_tokens = 0
@@ -245,6 +251,46 @@ class RetrievalService:
             selected.append(chunk)
             context_tokens += estimate
         return selected
+
+    @staticmethod
+    def _expand_parents(ranked: List[RetrievedChunk]) -> List[RetrievedChunk]:
+        """Replace sibling chunks of a section parent with one merged chunk.
+
+        Only candidates already retrieved participate (candidate-pool
+        expansion): the winning chunk per parent keeps its identity/score
+        and gains the deduped content of its sibling candidates in rank
+        order. The caller's final-k/context-budget selection then bounds
+        the expanded content. Chunks without a section-level parent
+        (missing parent_id, or parent is the whole document) pass through.
+        """
+        groups: Dict[str, List[RetrievedChunk]] = {}
+        for chunk in ranked:
+            parent_id = str(chunk.get("parent_id", "") or "")
+            if parent_id and parent_id != str(chunk.get("doc_id", "")):
+                groups.setdefault(parent_id, []).append(chunk)
+
+        expanded: List[RetrievedChunk] = []
+        seen_parents: set = set()
+        for chunk in ranked:
+            parent_id = str(chunk.get("parent_id", "") or "")
+            if not parent_id or parent_id == str(chunk.get("doc_id", "")):
+                expanded.append(chunk)
+                continue
+            if parent_id in seen_parents:
+                continue
+            seen_parents.add(parent_id)
+            siblings = groups[parent_id]
+            if len(siblings) == 1:
+                expanded.append(chunk)
+                continue
+            contents: List[str] = []
+            seen_contents: set = set()
+            for sibling in siblings:
+                if sibling["content"] not in seen_contents:
+                    seen_contents.add(sibling["content"])
+                    contents.append(str(sibling["content"]))
+            expanded.append({**chunk, "content": "\n\n".join(contents)})
+        return expanded
 
     async def search(
         self,
