@@ -14,8 +14,8 @@ src/agentic_rag_platform/
   config.py           Central typed settings (validated at startup)
   domain/             Typed task contracts
   application/        Bounded workflow registry and orchestration
-  providers/          VectorStore / EmbeddingProvider / LLMProvider ports and adapters
-  retrieval/          LangGraph retrieval workflow
+  providers/          VectorStore (Pinecone/pgvector) / Embedding / LLM / Reranker ports and adapters
+  retrieval/          LangGraph workflow + RetrievalService (profile-driven)
   ingestion/          Document parsing and staged ingestion
   observability/      OpenTelemetry tracing (OTLP export opt-in)
   storage/            Active-corpus manifest adapter
@@ -153,6 +153,28 @@ Python validates and renders, while the configured model handles language and
 semantic reasoning. Each registration declares its function-only, LLM-only, and
 hybrid steps. Structured model outputs are schema-checked; invalid outputs fail
 explicitly rather than being returned as successful results.
+
+## Retrieval profiles (Milestone 3 PR-A)
+
+Chunking, embedding, and retrieval are parameterized by a versioned
+`RetrievalProfile` selected with `RETRIEVAL_PROFILE` (registry:
+`config/retrieval-profiles.yaml`). The optimized default ships built in:
+
+- `bootstrap-general` (default) — token-aware 384-token chunks (~12%
+  overlap), multilingual-e5-small embeddings (query/passage prefixes
+  applied by the provider), dense candidate-20 → lexical final-5 within
+  an ~1,800-token context budget. The former char-sized/MiniLM POC
+  behaviour is no longer shipped as a profile.
+
+Clients override only the dials they provide (for example via a profile
+that `extends: bootstrap-general` in their own registry file); unset
+dials inherit, and platform hard constraints — the embedding-model
+allowlist and the rule that chunks never exceed the embedding model's
+input limit — always apply. Switching profiles that change the embedding
+model or chunking requires a re-ingest (`agentic-rag-ingest`) into a new
+staged namespace; the previous active corpus is retained until the new
+one validates. See
+[chunking/embedding/retrieval strategy](./docs/architecture/chunking-embedding-retrieval-strategy.md).
 
 ## Current scope and next milestones
 

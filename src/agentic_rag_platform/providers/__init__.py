@@ -7,13 +7,32 @@ endpoint is a configuration change behind these interfaces.
 
 from .embeddings import EmbeddingProvider, HuggingFaceEmbeddingProvider
 from .llm import LLMProvider, build_openai_compatible_model
-from .vector_store import PineconeVectorStore, VectorStore
+from .pgvector_store import PgVectorStore
+from .reranking import (
+    CrossEncoderReranker,
+    LexicalReranker,
+    RerankerProvider,
+    build_reranker,
+)
+from .vector_store import (
+    KeywordSearchStore,
+    PineconeVectorStore,
+    VectorStore,
+    build_vector_store,
+)
 
 __all__ = [
+    "CrossEncoderReranker",
     "EmbeddingProvider",
     "HuggingFaceEmbeddingProvider",
+    "KeywordSearchStore",
     "LLMProvider",
+    "LexicalReranker",
+    "PgVectorStore",
     "PineconeVectorStore",
+    "RerankerProvider",
     "VectorStore",
     "build_openai_compatible_model",
+    "build_reranker",
+    "build_vector_store",
 ]

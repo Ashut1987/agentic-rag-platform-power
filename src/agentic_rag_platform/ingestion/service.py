@@ -7,12 +7,13 @@ import docx2txt
 import pypdf
 from dotenv import load_dotenv
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from ..config import ConfigurationError, load_settings
-from ..providers.embeddings import HuggingFaceEmbeddingProvider
-from ..providers.vector_store import PineconeVectorStore
+from ..providers.embeddings import build_embedding_provider
+from ..providers.vector_store import build_vector_store
+from ..retrieval_profiles import select_profile
 from ..storage.active_namespace import ActiveNamespaceStore
+from .chunkers import build_chunker
 
 load_dotenv()
 
@@ -110,6 +111,10 @@ def _make_vectors(chunks: Iterable[Document], embeddings: Any) -> List[dict]:
                     "document_type": metadata["document_type"],
                     "date": metadata["date"],
                     "section": metadata["section"],
+                    "parent_id": str(metadata.get("parent_id", "")),
+                    "retrieval_profile": str(metadata.get("retrieval_profile", "")),
+                    "profile_version": metadata.get("profile_version", ""),
+                    "chunking_strategy": str(metadata.get("chunking_strategy", "")),
                     "doc_id": metadata["doc_id"],
                     "doc_version": metadata["doc_version"],
                     "chunk_index": chunk_index,
@@ -133,7 +138,7 @@ def promote_staged_namespace(
 
 def ingest() -> int:
     settings = load_settings()
-    if not settings.pinecone_api_key:
+    if settings.vector_store_backend == "pinecone" and not settings.pinecone_api_key:
         raise ConfigurationError("PINECONE_API_KEY must be configured.")
 
     data_dir = settings.data_dir.resolve()
@@ -147,21 +152,15 @@ def ingest() -> int:
     if not documents:
         raise ConfigurationError(f"No supported documents found in DATA_DIR: {data_dir}")
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000, chunk_overlap=200, length_function=len
-    )
-    chunks = splitter.split_documents(documents)
-    embeddings = HuggingFaceEmbeddingProvider(settings.embedding_model)
+    profile = select_profile(settings)
+    chunks = build_chunker(profile).split_documents(documents)
+    embeddings = build_embedding_provider(profile)
     dimension = embeddings.dimension()
     vectors = _make_vectors(chunks, embeddings)
     if not vectors:
         raise ConfigurationError(f"No searchable text was extracted from DATA_DIR: {data_dir}")
 
-    vector_store = PineconeVectorStore(
-        index_name=settings.index_name,
-        region=settings.pinecone_region,
-        api_key=settings.pinecone_api_key,
-    )
+    vector_store = build_vector_store(settings)
     vector_store.ensure_index(dimension, ready_timeout_seconds=settings.index_ready_timeout_seconds)
 
     staging_namespace = f"{namespace}-staging-{uuid.uuid4().hex}"

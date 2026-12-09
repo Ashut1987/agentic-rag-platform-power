@@ -11,27 +11,15 @@ from langgraph.graph import END, StateGraph
 
 from ..config import ConfigurationError, PlatformSettings, load_settings
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
-from ..providers.embeddings import HuggingFaceEmbeddingProvider
+from ..providers.embeddings import build_embedding_provider
 from ..providers.llm import build_openai_compatible_model
-from ..providers.vector_store import PineconeVectorStore
+from ..providers.vector_store import build_vector_store
+from ..retrieval_profiles import select_profile
 from ..storage.active_namespace import ActiveNamespaceStore
+from .service import RetrievalService, RetrievedChunk
 
 load_dotenv()
 logger = logging.getLogger(__name__)
-
-
-class RetrievedChunk(TypedDict):
-    id: str
-    doc_id: str
-    doc_version: str
-    content: str
-    source: str
-    title: str
-    document_type: str
-    date: str
-    section: str
-    chunk_index: int
-    score: float
 
 
 class GraphState(TypedDict, total=False):
@@ -115,6 +103,14 @@ def _trace_node(name: str, fn):
                 )
             if "loop_count" in result:
                 observed["graph.loop_count"] = int(result["loop_count"])
+            if name in {"retrieval", "rerank"}:
+                graph_obj = getattr(fn, "__self__", None)
+                profile = getattr(graph_obj, "retrieval_profile", None) if graph_obj else None
+                if profile is not None:
+                    observed["retrieval.profile"] = profile.profile_id
+                    observed["chunking.strategy"] = profile.chunking.strategy
+                    observed["retrieval.candidate_k"] = profile.retrieval.candidate_k
+                    observed["retrieval.final_k"] = profile.retrieval.final_k
             set_attributes(span, observed)
             return result
 
@@ -124,19 +120,23 @@ def _trace_node(name: str, fn):
 class ProductionAgentGraph:
     def __init__(self, settings: Optional[PlatformSettings] = None) -> None:
         self.settings = settings or load_settings()
-        if not self.settings.pinecone_api_key:
+        if self.settings.vector_store_backend == "pinecone" and not self.settings.pinecone_api_key:
             raise ConfigurationError("PINECONE_API_KEY must be configured.")
 
         self.index_name = self.settings.index_name
         self.namespace = self.settings.pinecone_namespace
         self.active_namespace_store = ActiveNamespaceStore(self.settings.active_namespace_file)
         self.local_model_base_url = self.settings.local_model_base_url
+        self.retrieval_profile = select_profile(self.settings)
         # Lazy: the embedding model downloads/loads on first use, not at startup.
-        self.embeddings = HuggingFaceEmbeddingProvider(self.settings.embedding_model)
-        self.vector_store = PineconeVectorStore(
-            index_name=self.index_name,
-            region=self.settings.pinecone_region,
-            api_key=self.settings.pinecone_api_key,
+        self.embeddings = build_embedding_provider(self.retrieval_profile)
+        self.vector_store = build_vector_store(self.settings)
+        self.retrieval_service = RetrievalService(
+            vector_store=self.vector_store,
+            embeddings=self.embeddings,
+            active_namespace_store=self.active_namespace_store,
+            namespace=self.namespace,
+            profile=self.retrieval_profile,
         )
         self.llm_timeout_seconds = self.settings.llm_timeout_seconds
         self.critic_timeout_seconds = self.settings.critic_timeout_seconds
@@ -168,62 +168,35 @@ class ProductionAgentGraph:
     async def intent_routing_node(self, state: GraphState) -> Dict[str, Any]:
         return {"sub_queries": [state["query"]], "loop_count": 0}
 
-    async def retrieval_node(self, state: GraphState) -> Dict[str, Any]:
-        chunks_by_id: Dict[str, RetrievedChunk] = {}
-        active_namespace = self.active_namespace_store.read(self.namespace)
-        for sub_query in state["sub_queries"]:
-            query_vector = await asyncio.to_thread(self.embeddings.embed_query, sub_query)
-            metadata_filter = {}
-            if state.get("document_type"):
-                metadata_filter["document_type"] = {"$eq": state["document_type"]}
-            if state.get("source"):
-                metadata_filter["source"] = {"$eq": state["source"]}
-            matches = await asyncio.to_thread(
-                self.vector_store.query,
-                query_vector,
-                top_k=8,
-                namespace=active_namespace,
-                filter=metadata_filter or None,
+    def _retrieval_service(self) -> RetrievalService:
+        service = getattr(self, "retrieval_service", None)
+        if service is None:
+            service = RetrievalService(
+                vector_store=getattr(self, "vector_store", None),
+                embeddings=getattr(self, "embeddings", None),
+                active_namespace_store=getattr(self, "active_namespace_store", None),
+                namespace=getattr(self, "namespace", ""),
+                profile=getattr(self, "retrieval_profile", None),
             )
-            for match in matches:
-                metadata = match.get("metadata") or {}
-                content = metadata.get("content")
-                if not content:
-                    continue
-                chunk_id = str(match.get("id", ""))
-                chunk: RetrievedChunk = {
-                    "id": chunk_id,
-                    "doc_id": str(metadata.get("doc_id", "")),
-                    "doc_version": str(metadata.get("doc_version", "")),
-                    "content": str(content),
-                    "source": str(metadata.get("source", "unknown")),
-                    "title": str(metadata.get("title", metadata.get("source", "unknown"))),
-                    "document_type": str(metadata.get("document_type", "")),
-                    "date": str(metadata.get("date", "")),
-                    "section": str(metadata.get("section", "")),
-                    "chunk_index": int(metadata.get("chunk_index", 0)),
-                    "score": float(match.get("score") or 0.0),
-                }
-                previous = chunks_by_id.get(chunk_id)
-                if previous is None or chunk["score"] > previous["score"]:
-                    chunks_by_id[chunk_id] = chunk
-        ordered_chunks = sorted(
-            chunks_by_id.values(), key=lambda chunk: chunk["score"], reverse=True
+            self.retrieval_service = service
+        return service
+
+    async def retrieval_node(self, state: GraphState) -> Dict[str, Any]:
+        chunks = await self._retrieval_service().retrieve(
+            state.get("sub_queries") or [state["query"]],
+            document_type=state.get("document_type"),
+            source=state.get("source"),
         )
-        return {"retrieved_documents": ordered_chunks}
+        return {"retrieved_documents": chunks}
 
     async def rerank_node(self, state: GraphState) -> Dict[str, Any]:
-        # Lexical reranking must follow the (possibly rewritten) query that
-        # produced these candidates, not the original user query.
+        # Reranking follows the (possibly rewritten) query that produced
+        # these candidates, not necessarily the original user query.
         active_query = state["sub_queries"][-1] if state.get("sub_queries") else state["query"]
-        query_terms = set(re.findall(r"\w+", active_query.lower()))
-        ranked_chunks = []
-        for chunk in state.get("retrieved_documents", []):
-            content_terms = set(re.findall(r"\w+", chunk["content"].lower()))
-            lexical_overlap = len(query_terms & content_terms) / max(len(query_terms), 1)
-            ranked_chunks.append({**chunk, "score": chunk["score"] + 0.25 * lexical_overlap})
-        ranked_chunks.sort(key=lambda chunk: chunk["score"], reverse=True)
-        return {"reranked_documents": ranked_chunks[:5]}
+        ranked = await self._retrieval_service().rerank(
+            active_query, list(state.get("retrieved_documents", []))
+        )
+        return {"reranked_documents": ranked}
 
     async def generation_node(self, state: GraphState) -> Dict[str, Any]:
         context = "\n\n".join(

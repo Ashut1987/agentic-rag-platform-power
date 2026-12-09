@@ -195,6 +195,28 @@ ports in `providers/`: `VectorStore` (Pinecone adapter), `EmbeddingProvider`
 (lazy HuggingFace adapter with dimension discovery), and `LLMProvider`
 (OpenAI-compatible factory used for generator/critic models). This slice
 is behavior-identical — the same Pinecone/HF/local-LLM stack, now
-config-swappable. Follow-ups: PostgreSQL+pgvector adapter and BGE-M3
-embedding adapter with contract tests, then durable async job execution.
+config-swappable. PR-A/PR-B (on `feature/platform-kernel-ports`) add
+versioned retrieval profiles behind the same seams: typed
+`RetrievalProfile` contracts (embedding allowlist catalog, token-cap and
+dial validation), a YAML registry (`config/retrieval-profiles.yaml`,
+selected by `RETRIEVAL_PROFILE`) shipping `bootstrap-general` as the
+optimized default (the former char/MiniLM POC profile is retired),
+`Chunker` strategies (recursive and structure-aware-lite) wired into
+ingestion with profile metadata stamped on vectors, and profile-driven
+candidate/final-k, score threshold, rerank mode, and context budget in
+the graph; the embedding provider applies catalog query/passage prefixes
+and normalization. PR-B extracts retrieval+rerank into a profile-driven
+`RetrievalService` (graph nodes delegate; spans carry
+`retrieval.profile`/`chunking.strategy`; stamped-vector profile
+mismatches fail explicitly). PR-C adds the pgvector `VectorStore`
+adapter (dense HNSW + Postgres full-text keyword leg behind the
+optional `KeywordSearchStore` capability), hybrid dense+keyword
+retrieval fused with reciprocal-rank fusion in `RetrievalService`
+(dense-only fallback for Pinecone), a `RerankerProvider` port
+(lexical baseline, lazy cross-encoder adapter for allowlisted BGE
+rerankers), and BGE-M3 as an allowlisted embedding option — all
+selected by profile/settings (`VECTOR_STORE=pgvector` +
+`POSTGRES_DSN`). Remaining follow-ups: parent expansion and live
+Postgres validation of the pgvector adapter, the offline
+evaluation sweep (PR-D), then durable async job execution.
 
