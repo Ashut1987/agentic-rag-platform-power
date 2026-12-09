@@ -237,5 +237,11 @@ and scoped hashed API keys in an app DB (`auth/` package,
 `agentic-rag-auth` provisioning CLI), federated OIDC verification with
 just-in-time user linking, scope enforcement on query/tasks/monitoring
 endpoints, and ASSISTANT_API_KEY support in the UI. Default remains
-disabled for loopback dev compatibility.
+disabled for loopback dev compatibility. Tenant isolation core (M4c):
+per-tenant namespaces (`<base>-<slug>`), DB-stored tenant profiles and
+active-corpus manifests, tenant-aware ingestion
+(`agentic-rag-ingest --tenant-slug`) and graph routing
+(principal propagated via contextvar into workflow state), with tenant
+selection required in auth-enabled modes. Remaining: telemetry tenant
+scoping, UI login flow, Postgres RLS policies, durable async jobs.
 

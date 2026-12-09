@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS refresh_sessions (
     revoked_at TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tenant_profiles (
+    tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
+    profile_name TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS active_corpus (
+    tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
+    namespace TEXT NOT NULL,
+    profile_id TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_events (
     id TEXT PRIMARY KEY,
     tenant_id TEXT,
@@ -107,6 +118,13 @@ class Membership:
     tenant_id: str
     tenant_slug: str
     role: str
+
+
+@dataclass(frozen=True)
+class ActiveCorpusRecord:
+    tenant_id: str
+    namespace: str
+    profile_id: str
 
 
 @dataclass(frozen=True)
@@ -268,6 +286,43 @@ class AppDbStore:
                 (user_id,),
             ).fetchall()
         return [Membership(**dict(row)) for row in rows]
+
+    # -- tenant profile + active corpus (M4c isolation) ------------------------
+
+    def set_tenant_profile(self, tenant_id: str, profile_name: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO tenant_profiles (tenant_id, profile_name, updated_at)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(tenant_id) DO UPDATE SET profile_name = excluded.profile_name,"
+                " updated_at = excluded.updated_at",
+                (tenant_id, profile_name, _now_iso()),
+            )
+
+    def get_tenant_profile_name(self, tenant_id: str) -> Optional[str]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT profile_name FROM tenant_profiles WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def set_active_corpus(self, tenant_id: str, namespace: str, profile_id: str = "") -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO active_corpus (tenant_id, namespace, profile_id, updated_at)"
+                " VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(tenant_id) DO UPDATE SET namespace = excluded.namespace,"
+                " profile_id = excluded.profile_id, updated_at = excluded.updated_at",
+                (tenant_id, namespace, profile_id, _now_iso()),
+            )
+
+    def get_active_corpus(self, tenant_id: str) -> Optional[ActiveCorpusRecord]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT tenant_id, namespace, profile_id FROM active_corpus WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+        return ActiveCorpusRecord(**dict(row)) if row else None
 
     # -- API keys --------------------------------------------------------------
 

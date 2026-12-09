@@ -9,13 +9,18 @@ from dotenv import load_dotenv
 from langchain_core.prompts import PromptTemplate
 from langgraph.graph import END, StateGraph
 
+from ..auth.store import AppDbStore
 from ..config import ConfigurationError, PlatformSettings, load_settings
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..providers.embeddings import build_embedding_provider
 from ..providers.llm import build_openai_compatible_model
 from ..providers.vector_store import build_vector_store
-from ..retrieval_profiles import select_profile
-from ..storage.active_namespace import ActiveNamespaceStore
+from ..retrieval_profiles import load_profile_by_name, select_profile
+from ..storage.active_namespace import (
+    ActiveNamespaceStore,
+    TenantActiveNamespaceStore,
+    tenant_namespace,
+)
 from .service import RetrievalService, RetrievedChunk
 
 load_dotenv()
@@ -26,6 +31,8 @@ class GraphState(TypedDict, total=False):
     query: str
     document_type: Literal["txt", "pdf", "docx"]
     source: str
+    tenant_id: str
+    tenant_slug: str
     sub_queries: List[str]
     retrieved_documents: List[RetrievedChunk]
     reranked_documents: List[RetrievedChunk]
@@ -181,8 +188,55 @@ class ProductionAgentGraph:
             self.retrieval_service = service
         return service
 
+    def _service_for_state(self, state: GraphState) -> RetrievalService:
+        """Resolve the default or per-tenant RetrievalService for this state.
+
+        Tenant routing (M4c): tenant profile from the app DB (fallback:
+        deployment default), embeddings cached per profile, namespace
+        derived from the tenant slug, active corpus from the DB manifest.
+        """
+        tenant_id = state.get("tenant_id")
+        tenant_slug = state.get("tenant_slug")
+        if not tenant_id or not tenant_slug:
+            return self._retrieval_service()
+
+        services = getattr(self, "_tenant_services", None)
+        if services is None:
+            services = {}
+            self._tenant_services = services
+
+        app_store = AppDbStore(self.settings.app_db_file)
+        app_store.init_db()
+        profile_name = (
+            app_store.get_tenant_profile_name(tenant_id) or self.settings.retrieval_profile
+        )
+        profile = load_profile_by_name(self.settings, profile_name)
+        key = (tenant_id, profile.profile_id)
+        if key not in services:
+            default_profile = getattr(self, "retrieval_profile", None)
+            if default_profile is not None and profile.profile_id == default_profile.profile_id:
+                embeddings = self.embeddings
+            else:
+                embeddings_cache = getattr(self, "_tenant_embeddings", None)
+                if embeddings_cache is None:
+                    embeddings_cache = {}
+                    self._tenant_embeddings = embeddings_cache
+                if profile.profile_id not in embeddings_cache:
+                    embeddings_cache[profile.profile_id] = build_embedding_provider(profile)
+                embeddings = embeddings_cache[profile.profile_id]
+            services[key] = RetrievalService(
+                vector_store=self.vector_store,
+                embeddings=embeddings,
+                active_namespace_store=TenantActiveNamespaceStore(
+                    app_store, tenant_id, profile.profile_id
+                ),
+                namespace=tenant_namespace(self.settings.pinecone_namespace, tenant_slug),
+                profile=profile,
+            )
+        return services[key]
+
     async def retrieval_node(self, state: GraphState) -> Dict[str, Any]:
-        chunks = await self._retrieval_service().retrieve(
+        chunks = await self._service_for_state(state).retrieve(
             state.get("sub_queries") or [state["query"]],
             document_type=state.get("document_type"),
             source=state.get("source"),
@@ -193,7 +247,7 @@ class ProductionAgentGraph:
         # Reranking follows the (possibly rewritten) query that produced
         # these candidates, not necessarily the original user query.
         active_query = state["sub_queries"][-1] if state.get("sub_queries") else state["query"]
-        ranked = await self._retrieval_service().rerank(
+        ranked = await self._service_for_state(state).rerank(
             active_query, list(state.get("retrieved_documents", []))
         )
         return {"reranked_documents": ranked}

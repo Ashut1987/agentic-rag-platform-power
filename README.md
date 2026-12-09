@@ -200,7 +200,12 @@ tokens), `oidc` (federated IdP via JWKS, just-in-time user linking),
 local tenants/users/keys with `agentic-rag-auth` (passwords are prompted,
 raw API keys printed once). Human login is `POST /auth/login`; service
 clients send `X-API-Key`. The Streamlit UI sends `ASSISTANT_API_KEY` when
-set. Tenant-scoped data isolation enforcement is a follow-up slice.
+set. Tenant isolation (M4c): ingest per tenant with
+`agentic-rag-ingest --tenant-slug <slug>` into the derived
+`<base>-<slug>` namespace using the tenant's DB-stored profile, with the
+active corpus tracked in the app DB; authenticated requests are routed to
+their tenant's namespace/profile/corpus, and tenant selection is required
+in auth-enabled modes. Telemetry tenant scoping and UI login are follow-ups.
 
 ## Current scope and next milestones
 

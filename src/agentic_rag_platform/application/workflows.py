@@ -1,3 +1,4 @@
+import contextvars
 import json
 import logging
 import re
@@ -24,6 +25,21 @@ from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..retrieval.graph import parse_critic_verdict
 
 logger = logging.getLogger(__name__)
+
+# Request-scoped authenticated principal (M4c tenant routing). Set by
+# TaskWorkflowRegistry.execute(principal=...) and read by handlers when
+# building graph state; None in disabled-auth deployments.
+principal_var: contextvars.ContextVar[Any] = contextvars.ContextVar("principal", default=None)
+
+
+def _tenant_state() -> dict[str, Any]:
+    principal = principal_var.get()
+    if principal is None or not getattr(principal, "tenant_id", None):
+        return {}
+    return {
+        "tenant_id": principal.tenant_id,
+        "tenant_slug": principal.tenant_slug,
+    }
 
 
 class WorkflowMode(str, Enum):
@@ -104,21 +120,25 @@ class TaskWorkflowRegistry:
             )
         self._workflows[task_type] = WorkflowRegistration(task_type, mode, handler, steps)
 
-    async def execute(self, request: TaskRequest) -> TaskResponse:
+    async def execute(self, request: TaskRequest, principal: Any = None) -> TaskResponse:
         registration = self._workflows.get(request.task_type)
         if registration is None:
             raise TaskExecutionError("The requested task type is not registered.", 422)
-        with trace_span("workflow.execute", {"task.type": request.task_type}) as span:
-            response = await registration.handler(request)
-            set_attributes(
-                span,
-                {
-                    "task.retrieved_chunk_count": response.retrieved_chunk_count,
-                    "task.citation_count": len(response.sources),
-                    "task.critic_passed": response.critic_passed,
-                },
-            )
-            return response
+        token = principal_var.set(principal)
+        try:
+            with trace_span("workflow.execute", {"task.type": request.task_type}) as span:
+                response = await registration.handler(request)
+                set_attributes(
+                    span,
+                    {
+                        "task.retrieved_chunk_count": response.retrieved_chunk_count,
+                        "task.citation_count": len(response.sources),
+                        "task.critic_passed": response.critic_passed,
+                    },
+                )
+                return response
+        finally:
+            principal_var.reset(token)
 
     def registrations(self) -> tuple[WorkflowRegistration, ...]:
         return tuple(self._workflows.values())
@@ -304,6 +324,7 @@ def build_task_registry(
                 "document_type": request.document_type,
                 "source": request.source,
                 "loop_count": 0,
+                **_tenant_state(),
             }
         )
         retrieved_chunk_count = len(_chunks(state))
@@ -328,6 +349,7 @@ def build_task_registry(
                 "document_type": request.document_type,
                 "source": request.source,
                 "loop_count": 0,
+                **_tenant_state(),
             }
         )
         retrieved_chunk_count = len(_chunks(state))
@@ -384,6 +406,7 @@ def build_task_registry(
                     + "; ".join(request.criteria),
                     "source": source,
                     "loop_count": 0,
+                    **_tenant_state(),
                 }
             )
             evidence_by_source[source] = [] if state.get("rejected") else _chunks(state)

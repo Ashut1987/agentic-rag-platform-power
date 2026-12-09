@@ -249,6 +249,17 @@ def require_scopes(*scopes: str):
     return dep
 
 
+def _require_tenant(principal: Principal) -> None:
+    """Tenant-scoped endpoints need a resolved tenant in auth-enabled modes."""
+    if load_settings().auth_mode == "disabled":
+        return
+    if not principal.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Tenant selection required (X-Tenant-Id header or single-membership account).",
+        )
+
+
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -345,6 +356,7 @@ async def query_agent_endpoint(
     http_request: Request,
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
+    _require_tenant(_principal)
     try:
         with trace_span(
             "query.execute",
@@ -360,6 +372,14 @@ async def query_agent_endpoint(
                         "document_type": request.document_type,
                         "source": request.source,
                         "loop_count": 0,
+                        **(
+                            {
+                                "tenant_id": _principal.tenant_id,
+                                "tenant_slug": _principal.tenant_slug,
+                            }
+                            if _principal.tenant_id
+                            else {}
+                        ),
                     }
                 ),
                 timeout=http_request.app.state.request_timeout,
@@ -449,6 +469,7 @@ async def execute_task_endpoint(
     http_request: Request,
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
+    _require_tenant(_principal)
     http_request.state.task_type = request.task_type
     try:
         with trace_span(
@@ -460,7 +481,7 @@ async def execute_task_endpoint(
             },
         ):
             response = await asyncio.wait_for(
-                http_request.app.state.task_registry.execute(request),
+                http_request.app.state.task_registry.execute(request, principal=_principal),
                 timeout=http_request.app.state.request_timeout,
             )
     except asyncio.TimeoutError:
