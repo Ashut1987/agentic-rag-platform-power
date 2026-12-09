@@ -10,6 +10,7 @@ from agentic_rag_platform.application.workflows import (
     WorkflowMode,
     WorkflowStep,
 )
+from agentic_rag_platform.domain.profiles import bootstrap_general_profile
 from agentic_rag_platform.domain.tasks import RetrieveAnswerResult, TaskResponse
 from agentic_rag_platform.observability.tracing import init_tracing, record_llm_usage, trace_span
 from agentic_rag_platform.retrieval.graph import ProductionAgentGraph
@@ -96,6 +97,45 @@ class TracingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("graph.rerank", names)
         rerank_span = [s for s in self.exporter.get_finished_spans() if s.name == "graph.rerank"][0]
         self.assertEqual(rerank_span.attributes["retrieval.reranked_count"], 1)
+
+    async def test_retrieval_spans_carry_profile_attributes(self):
+        class FakeVectorStore:
+            def query(self, _vector, *, top_k, namespace, filter=None):
+                return [
+                    {
+                        "id": "chunk-1",
+                        "score": 0.5,
+                        "metadata": {
+                            "content": "evidence text",
+                            "source": "doc.txt",
+                            "title": "doc",
+                            "document_type": "txt",
+                            "date": "",
+                            "section": "",
+                            "doc_id": "d1",
+                            "doc_version": "v1",
+                            "chunk_index": 0,
+                            "retrieval_profile": "bootstrap-general@v1",
+                        },
+                    }
+                ]
+
+        graph = ProductionAgentGraph.__new__(ProductionAgentGraph)
+        graph.embeddings = SimpleNamespace(embed_query=lambda _text: [0.0])
+        graph.vector_store = FakeVectorStore()
+        graph.namespace = "portfolio-documents"
+        graph.active_namespace_store = SimpleNamespace(read=lambda _ns: "active-ns")
+        graph.retrieval_profile = bootstrap_general_profile()
+
+        await graph.build_retrieval_graph().ainvoke({"query": "evidence?", "loop_count": 0})
+
+        spans = {s.name: s for s in self.exporter.get_finished_spans()}
+        for name in ("graph.retrieval", "graph.rerank"):
+            attrs = spans[name].attributes
+            self.assertEqual(attrs["retrieval.profile"], "bootstrap-general@v1")
+            self.assertEqual(attrs["chunking.strategy"], "recursive")
+            self.assertEqual(attrs["retrieval.candidate_k"], 20)
+            self.assertEqual(attrs["retrieval.final_k"], 5)
 
     async def test_workflow_execution_emits_a_span(self):
         async def handler(request):

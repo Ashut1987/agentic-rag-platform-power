@@ -15,7 +15,7 @@ src/agentic_rag_platform/
   domain/             Typed task contracts
   application/        Bounded workflow registry and orchestration
   providers/          VectorStore / EmbeddingProvider / LLMProvider ports and adapters
-  retrieval/          LangGraph retrieval workflow
+  retrieval/          LangGraph workflow + RetrievalService (profile-driven)
   ingestion/          Document parsing and staged ingestion
   observability/      OpenTelemetry tracing (OTLP export opt-in)
   storage/            Active-corpus manifest adapter

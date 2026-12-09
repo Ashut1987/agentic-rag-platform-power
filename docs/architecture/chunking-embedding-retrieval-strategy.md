@@ -2,8 +2,9 @@
 
 Status: proposed design, 8 December 2026 · Implemented incrementally
 starting with the platform-kernel ports (Milestone 3). PR-A (profiles,
-chunkers, registry, profile-driven ingestion/retrieval wiring) is
-implemented on `feature/platform-kernel-ports`; PR-B–D remain planned.
+chunkers, registry, profile-driven ingestion/retrieval wiring) and PR-B
+(RetrievalService extraction) are implemented on
+`feature/platform-kernel-ports`; PR-C–D remain planned.
 
 ## Thesis
 

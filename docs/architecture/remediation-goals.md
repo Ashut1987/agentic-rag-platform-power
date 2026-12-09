@@ -195,8 +195,8 @@ ports in `providers/`: `VectorStore` (Pinecone adapter), `EmbeddingProvider`
 (lazy HuggingFace adapter with dimension discovery), and `LLMProvider`
 (OpenAI-compatible factory used for generator/critic models). This slice
 is behavior-identical — the same Pinecone/HF/local-LLM stack, now
-config-swappable. PR-A (in progress on `feature/platform-kernel-ports`)
-adds versioned retrieval profiles behind the same seams: typed
+config-swappable. PR-A/PR-B (on `feature/platform-kernel-ports`) add
+versioned retrieval profiles behind the same seams: typed
 `RetrievalProfile` contracts (embedding allowlist catalog, token-cap and
 dial validation), a YAML registry (`config/retrieval-profiles.yaml`,
 selected by `RETRIEVAL_PROFILE`) shipping `bootstrap-general` as the
@@ -205,8 +205,11 @@ optimized default (the former char/MiniLM POC profile is retired),
 ingestion with profile metadata stamped on vectors, and profile-driven
 candidate/final-k, score threshold, rerank mode, and context budget in
 the graph; the embedding provider applies catalog query/passage prefixes
-and normalization. Remaining follow-ups: retrieval-service extraction
-(PR-B), PostgreSQL+pgvector adapter, hybrid retrieval, BGE-M3 adapter
+and normalization. PR-B extracts retrieval+rerank into a profile-driven
+`RetrievalService` (graph nodes delegate; spans carry
+`retrieval.profile`/`chunking.strategy`; stamped-vector profile
+mismatches fail explicitly). Remaining follow-ups:
+PostgreSQL+pgvector adapter, hybrid retrieval, BGE-M3 adapter
 and cross-encoder reranker with contract tests (PR-C), the offline
 evaluation sweep (PR-D), then durable async job execution.
 
