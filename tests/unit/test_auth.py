@@ -1,0 +1,237 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+from agentic_rag_platform.auth.passwords import hash_password, verify_password
+from agentic_rag_platform.auth.service import AuthService, Principal
+from agentic_rag_platform.auth.store import AppDbStore
+from agentic_rag_platform.config import ConfigurationError, PlatformSettings
+
+SECRET = "test-secret-at-least-32-characters-long"
+
+
+def _settings(directory, *, mode="local", **overrides):
+    values = {
+        "app_db_file": Path(directory) / "app.sqlite3",
+        "auth_mode": mode,
+        "auth_jwt_secret": SECRET,
+        "oidc_issuer_url": "https://idp.example.test" if mode in ("oidc", "hybrid") else None,
+        "oidc_audience": "agentic-rag" if mode in ("oidc", "hybrid") else None,
+    }
+    values.update(overrides)
+    return PlatformSettings(**values)
+
+
+class PasswordTests(unittest.TestCase):
+    def test_argon2_hash_and_verify(self):
+        hashed = hash_password("correct horse battery staple")
+
+        self.assertNotIn("correct horse", hashed)
+        self.assertTrue(verify_password("correct horse battery staple", hashed))
+        self.assertFalse(verify_password("wrong", hashed))
+
+
+class LocalAuthTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.settings = _settings(self._tmp.name)
+        self.service = AuthService(self.settings)
+        self.tenant = self.service.store.create_tenant("acme", "Acme Corp")
+        self.user = self.service.store.create_user(
+            "owner@acme.test", hash_password("s3cret-password")
+        )
+        self.service.store.set_membership(self.user.id, self.tenant.id, "owner")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_login_and_bearer_principal(self):
+        pair = self.service.authenticate_password("owner@acme.test", "s3cret-password")
+
+        principal = self.service.principal_from_bearer(pair["access_token"])
+
+        self.assertEqual(principal.email, "owner@acme.test")
+        self.assertEqual(principal.tenant_slug, "acme")
+        self.assertEqual(principal.roles, ["owner"])
+        self.assertEqual(principal.auth_type, "jwt")
+
+    def test_wrong_password_rejected(self):
+        with self.assertRaises(ValueError):
+            self.service.authenticate_password("owner@acme.test", "wrong")
+
+    def test_refresh_rotates_and_logout_revokes(self):
+        pair = self.service.authenticate_password("owner@acme.test", "s3cret-password")
+
+        rotated = self.service.refresh(pair["refresh_token"])
+        self.assertNotEqual(rotated["refresh_token"], pair["refresh_token"])
+        with self.assertRaises(ValueError):
+            self.service.refresh(pair["refresh_token"])  # old token rotated out
+
+        self.service.logout(rotated["refresh_token"])
+        with self.assertRaises(ValueError):
+            self.service.refresh(rotated["refresh_token"])
+
+    def test_tenant_header_mismatch_forbidden(self):
+        pair = self.service.authenticate_password("owner@acme.test", "s3cret-password")
+
+        with self.assertRaises(PermissionError):
+            self.service.principal_from_bearer(pair["access_token"], tenant_header="other")
+
+    def test_api_key_scopes_and_revocation(self):
+        _record, raw = self.service.store.create_api_key(self.tenant.id, "ci", ["tasks:create"])
+
+        principal = self.service.principal_from_api_key(raw)
+
+        self.assertEqual(principal.tenant_id, self.tenant.id)
+        self.assertEqual(principal.scopes, {"tasks:create"})
+        self.assertEqual(principal.auth_type, "api_key")
+
+        self.service.store.revoke_api_key(_record.id)
+        with self.assertRaises(ValueError):
+            self.service.principal_from_api_key(raw)
+
+
+class OidcModeTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.settings = _settings(self._tmp.name, mode="oidc")
+        self.tenant = AppDbStore(self.settings.app_db_file)
+        self.store = self.tenant
+        self.store.init_db()
+        self.tenant_record = self.store.create_tenant("acme", "Acme Corp")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_oidc_claims_link_existing_user_and_password_login_disabled(self):
+        user = self.store.create_user("person@acme.test", hash_password("unused-pw"))
+        self.store.set_membership(user.id, self.tenant_record.id, "viewer")
+
+        class FakeVerifier:
+            def verify(self, _token):
+                return {"sub": "oidc-sub-1", "email": "person@acme.test"}
+
+        service = AuthService(self.settings, oidc_verifier=FakeVerifier())
+        principal = service.principal_from_bearer("any-token")
+
+        self.assertEqual(principal.auth_type, "oidc")
+        self.assertEqual(principal.tenant_slug, "acme")
+        linked = self.store.get_user_by_external("oidc", "oidc-sub-1")
+        self.assertIsNotNone(linked)
+        self.assertEqual(linked.id, user.id)
+
+        with self.assertRaises(ValueError):
+            service.authenticate_password("person@acme.test", "unused-pw")
+
+    def test_oidc_jit_provisions_new_user(self):
+        class FakeVerifier:
+            def verify(self, _token):
+                return {"sub": "oidc-sub-2", "email": "new@acme.test", "name": "New Person"}
+
+        service = AuthService(self.settings, oidc_verifier=FakeVerifier())
+        principal = service.principal_from_bearer("any-token")
+
+        self.assertEqual(principal.auth_type, "oidc")
+        self.assertIsNone(principal.tenant_id)
+        created = self.store.get_user_by_external("oidc", "oidc-sub-2")
+        self.assertIsNotNone(created)
+        self.assertIsNone(created.password_hash)
+
+
+class SettingsAndDependencyTests(unittest.TestCase):
+    def test_local_mode_requires_jwt_secret(self):
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(auth_mode="local", auth_jwt_secret=None)
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(auth_mode="oidc", oidc_issuer_url=None, oidc_audience=None)
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(auth_mode="bogus")
+
+    def test_disabled_mode_principal_is_anonymous(self):
+        from agentic_rag_platform import api
+
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"AUTH_MODE": "disabled", "APP_DB_FILE": str(Path(directory) / "app.sqlite3")}
+            with patch.dict("os.environ", env, clear=False):
+                principal = api.get_principal(SimpleNamespace(headers={}))
+        self.assertEqual(principal.auth_type, "anonymous")
+        self.assertIn("*", principal.scopes)
+
+    def test_require_scopes_enforced(self):
+        from agentic_rag_platform import api
+
+        dep = api.require_scopes("tasks:create")
+        limited = Principal(
+            user_id="u1",
+            email="a@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=[],
+            scopes={"tasks:read"},
+            auth_type="api_key",
+        )
+        with self.assertRaises(HTTPException) as caught:
+            dep(limited)
+        self.assertEqual(caught.exception.status_code, 403)
+
+    def test_missing_credentials_rejected_when_enabled(self):
+        from agentic_rag_platform import api
+
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                "AUTH_MODE": "local",
+                "AUTH_JWT_SECRET": SECRET,
+                "APP_DB_FILE": str(Path(directory) / "app.sqlite3"),
+            }
+            with patch.dict("os.environ", env, clear=False):
+                with self.assertRaises(HTTPException) as caught:
+                    api.get_principal(SimpleNamespace(headers={}))
+        self.assertEqual(caught.exception.status_code, 401)
+
+
+class CliTests(unittest.TestCase):
+    def test_provision_then_authenticate(self):
+        from agentic_rag_platform.auth.cli import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                "AUTH_MODE": "local",
+                "AUTH_JWT_SECRET": SECRET,
+                "APP_DB_FILE": str(Path(directory) / "app.sqlite3"),
+            }
+            with patch.dict("os.environ", env, clear=False):
+                with patch.object(
+                    sys,
+                    "argv",
+                    ["agentic-rag-auth", "create-tenant", "--slug", "acme", "--name", "Acme"],
+                ):
+                    main()
+                with patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "agentic-rag-auth",
+                        "create-user",
+                        "--email",
+                        "owner@acme.test",
+                        "--password",
+                        "s3cret-password",
+                        "--tenant-slug",
+                        "acme",
+                        "--role",
+                        "owner",
+                    ],
+                ):
+                    main()
+                service = AuthService(_settings(directory))
+                pair = service.authenticate_password("owner@acme.test", "s3cret-password")
+        self.assertIn("access_token", pair)
+
+
+if __name__ == "__main__":
+    unittest.main()

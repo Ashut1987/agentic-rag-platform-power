@@ -227,6 +227,15 @@ recall, MRR, nDCG@k, hit rate, and latency percentiles over
 (`profiling/`: deterministic corpus fingerprint + rules-based selector
 emitting an advisory bootstrap-general delta with rationale, via
 `agentic-rag-profile-corpus`). Remaining follow-ups: durable
-async job execution and production hardening (auth/tenant isolation,
-distributed corpus state).
+async job execution; tenant isolation enforcement (per-tenant
+namespaces/profiles with cross-tenant negative tests, DB-backed
+active-corpus manifest) and production hardening (distributed corpus
+state) remain follow-ups. Authentication (Milestone 4a/b, POC):
+deployment-selectable `AUTH_MODE` (disabled | local | oidc | api_key |
+hybrid) — Argon2id password users + HS256 JWT access/refresh rotation
+and scoped hashed API keys in an app DB (`auth/` package,
+`agentic-rag-auth` provisioning CLI), federated OIDC verification with
+just-in-time user linking, scope enforcement on query/tasks/monitoring
+endpoints, and ASSISTANT_API_KEY support in the UI. Default remains
+disabled for loopback dev compatibility.
 

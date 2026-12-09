@@ -19,10 +19,17 @@ st.subheader(UI_SUBTITLE)
 API_URL = os.getenv("API_URL", "http://127.0.0.1:8000/api/v1/query")
 MONITORING_API_URL = os.getenv("MONITORING_API_URL", "http://127.0.0.1:8000/api/v1/monitoring")
 MONITORING_API_KEY = os.getenv("MONITORING_API_KEY", "")
+# Auth-enabled modes: a scoped API key identifies the UI's service client.
+ASSISTANT_API_KEY = os.getenv("ASSISTANT_API_KEY", "")
+
+
+def _assistant_headers() -> dict:
+    return {"X-API-Key": ASSISTANT_API_KEY} if ASSISTANT_API_KEY else {}
 
 
 def _monitoring_headers() -> dict:
-    return {"X-API-Key": MONITORING_API_KEY} if MONITORING_API_KEY else {}
+    key = ASSISTANT_API_KEY or MONITORING_API_KEY
+    return {"X-API-Key": key} if key else {}
 
 
 def render_monitoring_dashboard() -> None:
@@ -156,7 +163,12 @@ if user_prompt:
         with st.spinner("Searching the document collection and checking the answer..."):
             try:
                 with httpx.Client(trust_env=False, proxy=None) as client:
-                    response = client.post(API_URL, json={"query": user_prompt}, timeout=180.0)
+                    response = client.post(
+                        API_URL,
+                        json={"query": user_prompt},
+                        headers=_assistant_headers(),
+                        timeout=180.0,
+                    )
 
                 if response.status_code == 200:
                     payload = response.json()

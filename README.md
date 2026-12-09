@@ -191,6 +191,17 @@ agentic-rag-profile-corpus --data-dir data_source --requirement client-requireme
 See
 [chunking/embedding/retrieval strategy](./docs/architecture/chunking-embedding-retrieval-strategy.md).
 
+## Authentication (Milestone 4, POC)
+
+Deployments choose an auth mode with `AUTH_MODE`: `disabled` (default,
+loopback dev), `local` (Argon2id users in the app DB + JWT access/refresh
+tokens), `oidc` (federated IdP via JWKS, just-in-time user linking),
+`api_key` (scoped service keys only), or `hybrid` (local + OIDC). Provision
+local tenants/users/keys with `agentic-rag-auth` (passwords are prompted,
+raw API keys printed once). Human login is `POST /auth/login`; service
+clients send `X-API-Key`. The Streamlit UI sends `ASSISTANT_API_KEY` when
+set. Tenant-scoped data isolation enforcement is a follow-up slice.
+
 ## Current scope and next milestones
 
 The task endpoint executes requests synchronously with a configured timeout.

@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .application.workflows import TaskExecutionError, build_task_registry
+from .auth.service import AuthService, Principal
 from .config import load_settings
 from .domain.tasks import (
     SourceCitation,
@@ -88,6 +89,8 @@ async def lifespan(application: FastAPI):
             worst_case,
         )
     application.state.request_timeout = request_timeout
+    if settings.auth_mode != "disabled":
+        AuthService(settings)  # initializes the app DB schema at startup
     if not settings.monitoring_api_key:
         logger.warning(
             "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
@@ -116,7 +119,7 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Tenant-Id"],
 )
 
 TRACKED_ROUTES = {"/api/v1/query", "/api/v1/tasks"}
@@ -219,6 +222,106 @@ class FeedbackRequest(BaseModel):
     rating: Literal["up", "down"]
 
 
+# --- Authentication (Milestone 4) -------------------------------------------
+
+
+def get_principal(request: Request) -> Principal:
+    settings = load_settings()
+    if settings.auth_mode == "disabled":
+        return Principal.anonymous()
+    service = AuthService(settings)
+    try:
+        return service.resolve_principal(
+            request.headers, tenant_header=request.headers.get("X-Tenant-Id")
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail="Forbidden.") from error
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail="Authentication required.") from error
+
+
+def require_scopes(*scopes: str):
+    def dep(principal: Principal = Depends(get_principal)) -> Principal:
+        if "*" in principal.scopes or set(scopes) <= set(principal.scopes):
+            return principal
+        raise HTTPException(status_code=403, detail="Insufficient scopes.")
+
+    return dep
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1, max_length=500)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user_id: str
+
+
+class MeResponse(BaseModel):
+    user_id: Optional[str]
+    email: Optional[str]
+    tenant_id: Optional[str]
+    tenant_slug: Optional[str]
+    roles: List[str]
+    scopes: List[str]
+    auth_type: str
+
+
+def _auth_service_or_503() -> AuthService:
+    settings = load_settings()
+    if settings.auth_mode == "disabled":
+        raise HTTPException(status_code=503, detail="Authentication is disabled.")
+    return AuthService(settings)
+
+
+@app.post("/auth/login", response_model=TokenResponse)
+def login(payload: LoginRequest):
+    try:
+        return _auth_service_or_503().authenticate_password(payload.email, payload.password)
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail="Invalid email or password.") from error
+
+
+@app.post("/auth/refresh", response_model=TokenResponse)
+def refresh(payload: RefreshRequest):
+    try:
+        return _auth_service_or_503().refresh(payload.refresh_token)
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail="Invalid refresh token.") from error
+
+
+@app.post("/auth/logout")
+def logout(payload: RefreshRequest):
+    _auth_service_or_503().logout(payload.refresh_token)
+    return {"status": "revoked"}
+
+
+@app.get("/auth/me", response_model=MeResponse)
+def me(principal: Principal = Depends(get_principal)):
+    return MeResponse(
+        user_id=principal.user_id,
+        email=principal.email,
+        tenant_id=principal.tenant_id,
+        tenant_slug=principal.tenant_slug,
+        roles=principal.roles,
+        scopes=sorted(principal.scopes),
+        auth_type=principal.auth_type,
+    )
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -237,7 +340,11 @@ async def readiness(request: Request):
 
 
 @app.post("/api/v1/query", response_model=QueryResponse)
-async def query_agent_endpoint(request: QueryRequest, http_request: Request):
+async def query_agent_endpoint(
+    request: QueryRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
     try:
         with trace_span(
             "query.execute",
@@ -300,8 +407,23 @@ async def query_agent_endpoint(request: QueryRequest, http_request: Request):
 
 
 def require_monitoring_key(request: Request) -> None:
-    """Gate monitoring endpoints behind MONITORING_API_KEY when configured (M10)."""
-    expected = load_settings().monitoring_api_key
+    """Gate monitoring endpoints.
+
+    Auth-enabled modes: a principal with the ``monitor:read`` scope or an
+    owner/admin role. Disabled mode preserves the legacy shared
+    MONITORING_API_KEY behaviour (M10).
+    """
+    settings = load_settings()
+    if settings.auth_mode != "disabled":
+        principal = get_principal(request)
+        if (
+            "*" in principal.scopes
+            or "monitor:read" in principal.scopes
+            or {"owner", "admin"} & set(principal.roles)
+        ):
+            return
+        raise HTTPException(status_code=403, detail="Monitoring scope required.")
+    expected = settings.monitoring_api_key
     if not expected:
         return
     provided = request.headers.get("X-API-Key", "")
@@ -322,7 +444,11 @@ def submit_feedback(request: FeedbackRequest):
 
 
 @app.post("/api/v1/tasks", response_model=TaskResponse)
-async def execute_task_endpoint(request: TaskRequest, http_request: Request):
+async def execute_task_endpoint(
+    request: TaskRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
     http_request.state.task_type = request.task_type
     try:
         with trace_span(
