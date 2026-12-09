@@ -30,12 +30,18 @@ class HuggingFaceEmbeddingProvider:
         query_prefix: str = "",
         passage_prefix: str = "",
         normalize: bool = False,
+        revision: str | None = None,
     ) -> None:
         self.model_name = model_name
         self.query_prefix = query_prefix
         self.passage_prefix = passage_prefix
         self.normalize = normalize
-        kwargs = {"encode_kwargs": {"normalize_embeddings": True}} if normalize else {}
+        self.revision = revision
+        kwargs: dict = {}
+        if normalize:
+            kwargs["encode_kwargs"] = {"normalize_embeddings": True}
+        if revision:
+            kwargs["model_kwargs"] = {"revision": revision}
         self._lazy = LazyHuggingFaceEmbeddings(model_name=model_name, **kwargs)
 
     @property
@@ -80,4 +86,5 @@ def build_embedding_provider(profile: object) -> HuggingFaceEmbeddingProvider:
         query_prefix=spec.query_prefix,
         passage_prefix=spec.passage_prefix,
         normalize=spec.normalize,
+        revision=spec.revision,
     )

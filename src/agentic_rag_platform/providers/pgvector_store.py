@@ -41,7 +41,7 @@ class PgVectorStore:
         self._connection_factory = connection_factory
 
     @contextmanager
-    def _session(self) -> Iterator[Any]:
+    def _session(self, *, create_extension: bool = False) -> Iterator[Any]:
         if self._connection_factory is not None:
             conn = self._connection_factory()
         else:
@@ -51,10 +51,14 @@ class PgVectorStore:
             from pgvector.psycopg import register_vector
 
             conn = psycopg.connect(self._dsn)
-            # The vector type must exist before adapters can be registered
-            # (fresh databases have no extension yet).
-            with conn.cursor() as cur:
-                cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            if create_extension:
+                # The vector type must exist before adapters can be
+                # registered (fresh databases have no extension yet).
+                # Only the provisioning path (ensure_index, run as the
+                # owner role) creates it; runtime sessions use a
+                # least-privilege role with no DDL/superuser rights.
+                with conn.cursor() as cur:
+                    cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             register_vector(conn)
         try:
             yield conn
@@ -86,7 +90,7 @@ class PgVectorStore:
     def ensure_index(self, dimension: int, ready_timeout_seconds: float = 60.0) -> None:
         del ready_timeout_seconds  # Postgres DDL is synchronous; kept for port parity.
         table = sql.Identifier(self._table)
-        with self._session() as conn, conn.cursor() as cur:
+        with self._session(create_extension=True) as conn, conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             cur.execute(
                 sql.SQL(
@@ -207,6 +211,23 @@ class PgVectorStore:
             {"id": str(chunk_id), "score": float(score), "metadata": dict(metadata)}
             for chunk_id, metadata, score in rows
         ]
+
+    def list_namespaces(self) -> List[str]:
+        with self._session() as conn, conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("SELECT DISTINCT namespace FROM {} ORDER BY namespace").format(
+                    sql.Identifier(self._table)
+                )
+            )
+            rows = cur.fetchall()
+        return [str(row[0]) for row in rows]
+
+    def delete_namespace(self, namespace: str) -> None:
+        with self._session() as conn, conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("DELETE FROM {} WHERE namespace = %s").format(sql.Identifier(self._table)),
+                (namespace,),
+            )
 
     def namespace_vector_count(self, namespace: str) -> Optional[int]:
         with self._session() as conn, conn.cursor() as cur:

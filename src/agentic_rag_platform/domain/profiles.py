@@ -31,10 +31,15 @@ ALLOWED_CANDIDATE_K = frozenset({8, 20, 40})
 
 @dataclass(frozen=True)
 class EmbeddingModelSpec:
-    """Platform-owned facts about an allowlisted embedding model."""
+    """Platform-owned facts about an allowlisted embedding model.
+
+    ``revision`` pins the exact Hugging Face commit SHA so a model
+    download can never silently change under a deployed profile.
+    """
 
     max_input_tokens: int
     dimension: int
+    revision: str
     query_prefix: str = ""
     passage_prefix: str = ""
     normalize: bool = False
@@ -46,19 +51,29 @@ class EmbeddingModelSpec:
 EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
     # Lightweight English-centric option (256-token cap). Available as a
     # client override for small/fast deployments; not the shipped default.
-    "all-MiniLM-L6-v2": EmbeddingModelSpec(max_input_tokens=256, dimension=384),
+    "all-MiniLM-L6-v2": EmbeddingModelSpec(
+        max_input_tokens=256,
+        dimension=384,
+        revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+    ),
     # Bootstrap-general default: multilingual (incl. Hindi), CPU-feasible,
     # but requires query/passage prefixes and normalization.
     "intfloat/multilingual-e5-small": EmbeddingModelSpec(
         max_input_tokens=512,
         dimension=384,
+        revision="614241f622f53c4eeff9890bdc4f31cfecc418b3",
         query_prefix="query: ",
         passage_prefix="passage: ",
         normalize=True,
     ),
     # Quality/multilingual option for later presets (PR-C); listed now so
     # the catalog is the single place that grows.
-    "BAAI/bge-m3": EmbeddingModelSpec(max_input_tokens=8192, dimension=1024, normalize=True),
+    "BAAI/bge-m3": EmbeddingModelSpec(
+        max_input_tokens=8192,
+        dimension=1024,
+        revision="5617a9f61b028005a4858fdac845db406aefb181",
+        normalize=True,
+    ),
 }
 
 
@@ -137,12 +152,17 @@ class RerankerModelSpec:
     """Platform-owned facts about an allowlisted cross-encoder reranker."""
 
     max_input_tokens: int
+    revision: str
 
 
 # Cross-encoder allowlist (same hard-constraint pattern as embeddings).
 RERANKER_CATALOG: dict[str, RerankerModelSpec] = {
-    "BAAI/bge-reranker-base": RerankerModelSpec(max_input_tokens=512),
-    "BAAI/bge-reranker-v2-m3": RerankerModelSpec(max_input_tokens=8192),
+    "BAAI/bge-reranker-base": RerankerModelSpec(
+        max_input_tokens=512, revision="2cfc18c9415c912f9d8155881c133215df768a70"
+    ),
+    "BAAI/bge-reranker-v2-m3": RerankerModelSpec(
+        max_input_tokens=8192, revision="953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+    ),
 }
 
 

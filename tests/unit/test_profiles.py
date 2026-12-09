@@ -9,6 +9,8 @@ from pydantic import ValidationError
 
 from agentic_rag_platform.config import ConfigurationError, PlatformSettings, load_settings
 from agentic_rag_platform.domain.profiles import (
+    EMBEDDING_CATALOG,
+    RERANKER_CATALOG,
     RetrievalProfile,
     bootstrap_general_profile,
 )
@@ -68,6 +70,16 @@ class BuiltinProfileTests(unittest.TestCase):
         self.assertEqual(profile.embedding.catalog.passage_prefix, "passage: ")
         self.assertEqual((profile.retrieval.candidate_k, profile.retrieval.final_k), (20, 5))
         self.assertEqual(profile.max_context_tokens, 1800)
+
+    def test_catalog_models_are_revision_pinned(self):
+        for catalog in (EMBEDDING_CATALOG, RERANKER_CATALOG):
+            for spec in catalog.values():
+                self.assertEqual(len(spec.revision), 40)
+                int(spec.revision, 16)  # hex commit SHA
+        self.assertEqual(
+            EMBEDDING_CATALOG["intfloat/multilingual-e5-small"].revision,
+            "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+        )
 
     def test_chunk_tokens_above_embedding_limit_are_rejected(self):
         payload = _profile_payload(embedding={"model": "all-MiniLM-L6-v2"})

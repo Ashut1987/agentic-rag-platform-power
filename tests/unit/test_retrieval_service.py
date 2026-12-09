@@ -182,7 +182,9 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
 
         service = _service(FakeVectorStore([]))
         service.reranker = CrossEncoderReranker(
-            "BAAI/bge-reranker-base", model_factory=lambda _name: FakeCrossEncoder()
+            "BAAI/bge-reranker-base",
+            revision="2cfc18c9415c912f9d8155881c133215df768a70",
+            model_factory=lambda _name, revision=None: FakeCrossEncoder(),
         )
         chunks = [
             {"content": "apple orchard fruit", "score": 0.9},
@@ -255,6 +257,10 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.model_name, "BAAI/bge-m3")
         self.assertTrue(provider.normalize)
         self.assertEqual(provider.query_prefix, "")
+        self.assertEqual(
+            provider._lazy._kwargs["model_kwargs"]["revision"],
+            "5617a9f61b028005a4858fdac845db406aefb181",
+        )
         self.assertFalse(provider.is_loaded)
 
     def test_pinecone_store_has_no_keyword_leg(self):

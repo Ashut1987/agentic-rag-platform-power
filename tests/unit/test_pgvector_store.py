@@ -23,7 +23,11 @@ class FakeCursor:
         text = sql.as_string(None) if hasattr(sql, "as_string") else str(sql)
         self.connection.statements.append((text, params))
         sql = text
-        if "atttypmod" in sql:
+        if "DISTINCT namespace" in sql:
+            self._rows = [(name,) for name in self.connection.namespaces]
+        elif sql.strip().startswith("DELETE"):
+            self.rowcount = self.connection.delete_count
+        elif "atttypmod" in sql:
             self._one = (self.connection.dimension,) if self.connection.dimension else None
         elif "count(*)" in sql:
             self._one = (self.connection.count,)
@@ -44,11 +48,22 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, *, dimension=384, query_rows=None, keyword_rows=None, count=0):
+    def __init__(
+        self,
+        *,
+        dimension=384,
+        query_rows=None,
+        keyword_rows=None,
+        count=0,
+        namespaces=None,
+        delete_count=0,
+    ):
         self.dimension = dimension
         self.query_rows = query_rows or []
         self.keyword_rows = keyword_rows or []
         self.count = count
+        self.namespaces = namespaces or []
+        self.delete_count = delete_count
         self.statements = []
         self.executemany_calls = []
         self.commits = 0
@@ -140,6 +155,17 @@ class PgVectorStoreTests(unittest.TestCase):
 
         with self.assertRaises(ConfigurationError):
             store.query([0.0], top_k=1, namespace="ns1", filter={"year": {"$gt": 2020}})
+
+    def test_list_and_delete_namespace(self):
+        conn = FakeConnection(namespaces=["ns-a", "ns-b"], delete_count=4)
+        store = _store(conn)
+
+        self.assertEqual(store.list_namespaces(), ["ns-a", "ns-b"])
+        store.delete_namespace("ns-a")
+
+        sql, params = conn.statements[-1]
+        self.assertIn("DELETE FROM", sql)
+        self.assertEqual(params, ("ns-a",))
 
     def test_namespace_count_and_ping(self):
         store = _store(FakeConnection(count=7))

@@ -16,6 +16,7 @@ from .reranking import (
 )
 from .vector_store import (
     KeywordSearchStore,
+    NamespaceAdminStore,
     PineconeVectorStore,
     VectorStore,
     build_vector_store,
@@ -27,6 +28,7 @@ __all__ = [
     "HuggingFaceEmbeddingProvider",
     "KeywordSearchStore",
     "LLMProvider",
+    "NamespaceAdminStore",
     "LexicalReranker",
     "PgVectorStore",
     "PineconeVectorStore",

@@ -41,9 +41,11 @@ class CrossEncoderReranker:
         self,
         model_name: str,
         *,
-        model_factory: Optional[Callable[[str], Any]] = None,
+        revision: str | None = None,
+        model_factory: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.model_name = model_name
+        self.revision = revision
         self._model_factory = model_factory
         self._model: Any = None
         self._lock = threading.Lock()
@@ -53,11 +55,11 @@ class CrossEncoderReranker:
             with self._lock:
                 if self._model is None:
                     if self._model_factory is not None:
-                        self._model = self._model_factory(self.model_name)
+                        self._model = self._model_factory(self.model_name, revision=self.revision)
                     else:
                         from sentence_transformers import CrossEncoder
 
-                        self._model = CrossEncoder(self.model_name)
+                        self._model = CrossEncoder(self.model_name, revision=self.revision)
         return self._model
 
     def rerank(self, query: str, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -78,5 +80,9 @@ def build_reranker(profile: Any) -> Optional[RerankerProvider]:
     if reranking.strategy == "none":
         return None
     if reranking.strategy == "cross-encoder":
-        return CrossEncoderReranker(reranking.model)
+        from ..domain.profiles import RERANKER_CATALOG
+
+        return CrossEncoderReranker(
+            reranking.model, revision=RERANKER_CATALOG[reranking.model].revision
+        )
     return LexicalReranker()
