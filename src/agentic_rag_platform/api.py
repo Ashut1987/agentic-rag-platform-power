@@ -8,7 +8,7 @@ from typing import List, Literal, Optional
 from uuid import uuid4
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -23,6 +23,7 @@ from .domain.tasks import (
 )
 from .observability.tracing import init_tracing, trace_span
 from .retrieval.graph import ProductionAgentGraph
+from .storage.jobs import JobRecord, JobStore
 from .storage.request_metrics import (
     initialize_metrics_store,
     prune_metrics,
@@ -91,6 +92,7 @@ async def lifespan(application: FastAPI):
     application.state.request_timeout = request_timeout
     if settings.auth_mode != "disabled":
         AuthService(settings)  # initializes the app DB schema at startup
+    JobStore(settings.app_db_file).init_db()
     if not settings.monitoring_api_key:
         logger.warning(
             "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
@@ -502,6 +504,105 @@ async def execute_task_endpoint(
     http_request.state.citation_count = len(response.sources)
     http_request.state.critic_passed = response.critic_passed
     return response
+
+
+# --- Durable async jobs (Milestone 4d) ---------------------------------------
+
+
+class JobResponse(BaseModel):
+    id: str
+    status: str
+    task_type: str
+    tenant_id: Optional[str]
+    tenant_slug: Optional[str]
+    idempotency_key: Optional[str]
+    attempts: int
+    max_attempts: int
+    error: Optional[str]
+    result: Optional[dict]
+    cancel_requested: bool
+    created_at: str
+    started_at: Optional[str]
+    finished_at: Optional[str]
+
+
+def _job_store() -> JobStore:
+    store = JobStore(load_settings().app_db_file)
+    store.init_db()
+    return store
+
+
+def _job_response(record: JobRecord) -> JobResponse:
+    return JobResponse(
+        id=record.id,
+        status=record.status,
+        task_type=record.task_type,
+        tenant_id=record.tenant_id,
+        tenant_slug=record.tenant_slug,
+        idempotency_key=record.idempotency_key,
+        attempts=record.attempts,
+        max_attempts=record.max_attempts,
+        error=record.error,
+        result=record.result,
+        cancel_requested=record.cancel_requested,
+        created_at=record.created_at,
+        started_at=record.started_at,
+        finished_at=record.finished_at,
+    )
+
+
+@app.post("/api/v1/tasks/async", response_model=JobResponse, status_code=202)
+def submit_task_job(
+    request: TaskRequest,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
+    _require_tenant(_principal)
+    record, _created = _job_store().enqueue(
+        task_type=request.task_type,
+        payload=request.model_dump(mode="json"),
+        tenant_id=_principal.tenant_id,
+        tenant_slug=_principal.tenant_slug,
+        user_id=_principal.user_id,
+        email=_principal.email,
+        idempotency_key=idempotency_key,
+    )
+    return _job_response(record)
+
+
+@app.get("/api/v1/jobs", response_model=List[JobResponse])
+def list_task_jobs(
+    limit: int = Query(default=50, ge=1, le=200),
+    status: Optional[str] = Query(default=None),
+    _principal: Principal = Depends(require_scopes("tasks:read")),
+):
+    _require_tenant(_principal)
+    records = _job_store().list_jobs(tenant_id=_principal.tenant_id, status=status, limit=limit)
+    return [_job_response(record) for record in records]
+
+
+@app.get("/api/v1/jobs/{job_id}", response_model=JobResponse)
+def get_task_job(
+    job_id: str,
+    _principal: Principal = Depends(require_scopes("tasks:read")),
+):
+    _require_tenant(_principal)
+    record = _job_store().get(job_id, tenant_id=_principal.tenant_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return _job_response(record)
+
+
+@app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse)
+def cancel_task_job(
+    job_id: str,
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
+    _require_tenant(_principal)
+    record = _job_store().request_cancel(job_id, tenant_id=_principal.tenant_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return _job_response(record)
 
 
 def main() -> None:

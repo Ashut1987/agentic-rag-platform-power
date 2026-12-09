@@ -207,6 +207,18 @@ active corpus tracked in the app DB; authenticated requests are routed to
 their tenant's namespace/profile/corpus, and tenant selection is required
 in auth-enabled modes. Telemetry tenant scoping and UI login are follow-ups.
 
+## Durable async jobs (Milestone 4d)
+
+Tasks can run asynchronously through a DB-backed queue: submit with
+`POST /api/v1/tasks/async` (optional `Idempotency-Key` header) for a
+`202` + job id, poll `GET /api/v1/jobs/{id}` (or list via `GET /api/v1/jobs`),
+and cancel with `POST /api/v1/jobs/{id}/cancel`. A separate worker process
+(`agentic-rag-worker`) claims jobs with leases/heartbeats, retries transient
+failures with backoff up to `max_attempts`, treats deterministic task errors
+as terminal, and reclaims expired leases from crashed workers. Jobs are
+tenant-scoped in auth-enabled modes; payloads/results live in the app DB —
+treat that database as sensitive at rest.
+
 ## Current scope and next milestones
 
 The task endpoint executes requests synchronously with a configured timeout.

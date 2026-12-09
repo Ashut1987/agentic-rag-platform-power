@@ -1,0 +1,341 @@
+"""Durable job queue store (Milestone 4d).
+
+SQLite-backed queue with the same semantics planned for Postgres
+(claim with lease, SKIP LOCKED equivalent via BEGIN IMMEDIATE).
+Payloads are task requests (may contain user text): they are retained
+only until terminal state plus the store's own lifecycle — callers
+should treat the app DB as sensitive at rest. Results are stored as
+JSON (TaskResponse dumps).
+"""
+
+import json
+import sqlite3
+import uuid
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class JobRecord:
+    id: str
+    tenant_id: Optional[str]
+    tenant_slug: Optional[str]
+    user_id: Optional[str]
+    email: Optional[str]
+    task_type: str
+    payload: Dict[str, Any]
+    status: str
+    result: Optional[Dict[str, Any]]
+    error: Optional[str]
+    attempts: int
+    max_attempts: int
+    idempotency_key: Optional[str]
+    cancel_requested: bool
+    created_at: str
+    started_at: Optional[str]
+    finished_at: Optional[str]
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT,
+    tenant_slug TEXT,
+    user_id TEXT,
+    email TEXT,
+    task_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result_json TEXT,
+    error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    idempotency_key TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    worker_id TEXT,
+    lease_expires_at TEXT,
+    next_attempt_at TEXT,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_idempotency_unique
+    ON jobs(tenant_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS jobs_status_created_idx ON jobs(status, created_at);
+"""
+
+
+class JobStore:
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    def init_db(self) -> None:
+        with closing(sqlite3.connect(self.path, timeout=10)) as connection:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.executescript(_SCHEMA)
+            connection.commit()
+
+    @staticmethod
+    def _from_row(row: sqlite3.Row) -> JobRecord:
+        data = dict(row)
+        payload = json.loads(data.pop("payload_json"))
+        result_json = data.pop("result_json")
+        result = json.loads(result_json) if result_json else None
+        data.pop("worker_id", None)
+        data.pop("lease_expires_at", None)
+        data.pop("next_attempt_at", None)
+        data["cancel_requested"] = bool(data["cancel_requested"])
+        return JobRecord(payload=payload, result=result, **data)
+
+    def enqueue(
+        self,
+        *,
+        task_type: str,
+        payload: Dict[str, Any],
+        tenant_id: Optional[str] = None,
+        tenant_slug: Optional[str] = None,
+        user_id: Optional[str] = None,
+        email: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        max_attempts: int = 3,
+    ) -> tuple[JobRecord, bool]:
+        job_id = uuid.uuid4().hex
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if idempotency_key is not None:
+                    existing = conn.execute(
+                        "SELECT * FROM jobs WHERE tenant_id IS ? AND idempotency_key = ?",
+                        (tenant_id, idempotency_key),
+                    ).fetchone()
+                    if existing is not None:
+                        conn.execute("COMMIT")
+                        return self._from_row(existing), False
+                conn.execute(
+                    "INSERT INTO jobs (id, tenant_id, tenant_slug, user_id, email, task_type,"
+                    " payload_json, status, attempts, max_attempts, idempotency_key, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?)",
+                    (
+                        job_id,
+                        tenant_id,
+                        tenant_slug,
+                        user_id,
+                        email,
+                        task_type,
+                        json.dumps(payload),
+                        max_attempts,
+                        idempotency_key,
+                        _now_iso(),
+                    ),
+                )
+                row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                conn.execute("COMMIT")
+                return self._from_row(row), True
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def reap_expired_leases(self) -> int:
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT id, attempts, max_attempts FROM jobs"
+                    " WHERE status = 'running' AND lease_expires_at IS NOT NULL"
+                    " AND lease_expires_at < ?",
+                    (now,),
+                ).fetchall()
+                for row in rows:
+                    if row["attempts"] >= row["max_attempts"]:
+                        conn.execute(
+                            "UPDATE jobs SET status = 'failed', finished_at = ?,"
+                            " error = COALESCE(error, 'Worker lease expired.'), worker_id = NULL"
+                            " WHERE id = ?",
+                            (now, row["id"]),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE jobs SET status = 'queued', worker_id = NULL,"
+                            " lease_expires_at = NULL, next_attempt_at = NULL WHERE id = ?",
+                            (row["id"],),
+                        )
+                conn.execute("COMMIT")
+                return len(rows)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def claim_one(self, worker_id: str, lease_seconds: float = 300) -> Optional[JobRecord]:
+        now = datetime.now(timezone.utc)
+        lease_expires = (now + timedelta(seconds=lease_seconds)).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE status = 'queued'"
+                    " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+                    " ORDER BY created_at LIMIT 1",
+                    (now.isoformat(),),
+                ).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return None
+                conn.execute(
+                    "UPDATE jobs SET status = 'running', attempts = attempts + 1,"
+                    " worker_id = ?, lease_expires_at = ?, started_at = COALESCE(started_at, ?)"
+                    " WHERE id = ?",
+                    (worker_id, lease_expires, now.isoformat(), row["id"]),
+                )
+                updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+                conn.execute("COMMIT")
+                return self._from_row(updated)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def heartbeat(self, job_id: str, worker_id: str, lease_seconds: float) -> bool:
+        lease_expires = (datetime.now(timezone.utc) + timedelta(seconds=lease_seconds)).isoformat()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE jobs SET lease_expires_at = ? WHERE id = ? AND worker_id = ?"
+                " AND status = 'running'",
+                (lease_expires, job_id, worker_id),
+            )
+            return cursor.rowcount == 1
+
+    def is_cancel_requested(self, job_id: str) -> bool:
+        record = self.get(job_id)
+        return bool(record and record.cancel_requested)
+
+    def complete(self, job_id: str, worker_id: str, result: Dict[str, Any]) -> Optional[JobRecord]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT cancel_requested FROM jobs WHERE id = ? AND worker_id = ?",
+                (job_id, worker_id),
+            ).fetchone()
+            if row is None:
+                conn.execute("ROLLBACK")
+                return None
+            if row["cancel_requested"]:
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?",
+                    (_now_iso(), job_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE jobs SET status = 'succeeded', result_json = ?, error = NULL,"
+                    " finished_at = ? WHERE id = ?",
+                    (json.dumps(result, default=str), _now_iso(), job_id),
+                )
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            conn.execute("COMMIT")
+            return self._from_row(updated)
+
+    def fail(
+        self,
+        job_id: str,
+        worker_id: str,
+        error: str,
+        *,
+        retry_delay_seconds: float = 0,
+        force_terminal: bool = False,
+    ) -> Optional[JobRecord]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT attempts, max_attempts, cancel_requested FROM jobs"
+                " WHERE id = ? AND worker_id = ?",
+                (job_id, worker_id),
+            ).fetchone()
+            if row is None:
+                conn.execute("ROLLBACK")
+                return None
+            now = _now_iso()
+            if row["cancel_requested"]:
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?",
+                    (now, job_id),
+                )
+            elif force_terminal or row["attempts"] >= row["max_attempts"]:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+                    (error, now, job_id),
+                )
+            else:
+                next_attempt = (
+                    datetime.now(timezone.utc) + timedelta(seconds=retry_delay_seconds)
+                ).isoformat()
+                conn.execute(
+                    "UPDATE jobs SET status = 'queued', error = ?, next_attempt_at = ?,"
+                    " worker_id = NULL, lease_expires_at = NULL WHERE id = ?",
+                    (error, next_attempt, job_id),
+                )
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            conn.execute("COMMIT")
+            return self._from_row(updated)
+
+    def request_cancel(self, job_id: str, tenant_id: Optional[str] = None) -> Optional[JobRecord]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE id = ? AND (? IS NULL OR tenant_id IS ?)",
+                (job_id, tenant_id, tenant_id),
+            ).fetchone()
+            if row is None:
+                conn.execute("ROLLBACK")
+                return None
+            if row["status"] == "queued":
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?",
+                    (_now_iso(), job_id),
+                )
+            elif row["status"] == "running":
+                conn.execute("UPDATE jobs SET cancel_requested = 1 WHERE id = ?", (job_id,))
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            conn.execute("COMMIT")
+            return self._from_row(updated)
+
+    def get(self, job_id: str, tenant_id: Optional[str] = None) -> Optional[JobRecord]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE id = ? AND (? IS NULL OR tenant_id IS ?)",
+                (job_id, tenant_id, tenant_id),
+            ).fetchone()
+        return self._from_row(row) if row else None
+
+    def list_jobs(
+        self,
+        tenant_id: Optional[str] = None,
+        *,
+        status: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[JobRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs"
+                " WHERE (? IS NULL OR tenant_id IS ?) AND (? IS NULL OR status = ?)"
+                " ORDER BY created_at DESC LIMIT ?",
+                (tenant_id, tenant_id, status, status, int(limit)),
+            ).fetchall()
+        return [self._from_row(row) for row in rows]
