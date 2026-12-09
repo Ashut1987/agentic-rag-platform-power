@@ -52,6 +52,7 @@ class PlatformSettings:
     auth_jwt_secret: Optional[str] = None
     auth_access_token_minutes: int = 30
     auth_refresh_token_days: int = 7
+    job_payload_retention_days: int = 7
     oidc_issuer_url: Optional[str] = None
     oidc_audience: Optional[str] = None
     oidc_jwks_uri: Optional[str] = None
@@ -143,6 +144,7 @@ class PlatformSettings:
             auth_jwt_secret=os.getenv("AUTH_JWT_SECRET") or None,
             auth_access_token_minutes=int(os.getenv("AUTH_ACCESS_TOKEN_MINUTES", "30")),
             auth_refresh_token_days=int(os.getenv("AUTH_REFRESH_TOKEN_DAYS", "7")),
+            job_payload_retention_days=int(os.getenv("JOB_PAYLOAD_RETENTION_DAYS", "7")),
             oidc_issuer_url=os.getenv("OIDC_ISSUER_URL") or None,
             oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
             oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,

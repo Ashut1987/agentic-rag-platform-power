@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agentic_rag_platform.application.workflows import TaskExecutionError
@@ -114,6 +115,23 @@ class JobStoreTests(unittest.TestCase):
         completed = self.store.complete(job.id, "w1", {"answer": "ok"})
         self.assertEqual(completed.status, "cancelled")
         self.assertIsNone(completed.result)
+
+    def test_purge_terminal_payloads_scrubs_old_terminal_only(self):
+        job, _ = self._enqueue()
+        self.store.claim_one("w1")
+        self.store.complete(job.id, "w1", {"answer": "secret answer"})
+        queued, _ = self._enqueue()
+
+        future = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        purged = self.store.purge_terminal_payloads(7, now_iso=future)
+
+        self.assertEqual(purged, 1)
+        record = self.store.get(job.id)
+        self.assertEqual(record.status, "succeeded")
+        self.assertEqual(record.payload, {})
+        self.assertIsNone(record.result)
+        self.assertEqual(self.store.get(queued.id).payload["task_type"], "retrieve_answer")
+        self.assertEqual(self.store.purge_terminal_payloads(7, now_iso=future), 0)
 
     def test_tenant_scoped_get_and_list(self):
         job_a, _ = self._enqueue(tenant_id="t1", tenant_slug="acme")

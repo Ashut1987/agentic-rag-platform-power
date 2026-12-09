@@ -154,6 +154,26 @@ class JobStore:
                 conn.execute("ROLLBACK")
                 raise
 
+    def purge_terminal_payloads(
+        self, older_than_days: int, *, now_iso: Optional[str] = None
+    ) -> int:
+        """Scrub payload/result from terminal jobs older than the window.
+
+        Keeps status/counts/error for audit while removing prompt and
+        answer text (ADR 0002 prerequisite). Returns rows scrubbed.
+        """
+        now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
+        cutoff = (now - timedelta(days=older_than_days)).isoformat()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE jobs SET payload_json = '{}', result_json = NULL"
+                " WHERE status IN ('succeeded', 'failed', 'cancelled')"
+                " AND finished_at IS NOT NULL AND finished_at < ?"
+                " AND (payload_json <> '{}' OR result_json IS NOT NULL)",
+                (cutoff,),
+            )
+            return cursor.rowcount
+
     def reap_expired_leases(self) -> int:
         now = _now_iso()
         with self._connect() as conn:

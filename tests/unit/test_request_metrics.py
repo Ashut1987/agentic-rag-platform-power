@@ -78,6 +78,70 @@ class RequestMetricsTests(unittest.TestCase):
         self.assertEqual(dashboard["summary"]["total_requests"], 8)
         self.assertEqual(len(dashboard["recent_requests"]), 3)
 
+    def test_tenant_scoped_dashboard_and_rating(self):
+        record_request(
+            "tenant-a-1",
+            "POST",
+            "/api/v1/query",
+            200,
+            10.0,
+            path=self.database_path,
+            tenant_id="tenant-a",
+        )
+        record_request(
+            "tenant-b-1",
+            "POST",
+            "/api/v1/query",
+            200,
+            20.0,
+            path=self.database_path,
+            tenant_id="tenant-b",
+        )
+
+        dashboard_a = read_dashboard_metrics(path=self.database_path, tenant_id="tenant-a")
+        self.assertEqual(dashboard_a["summary"]["total_requests"], 1)
+        self.assertEqual(dashboard_a["recent_requests"][0]["tenant_id"], "tenant-a")
+
+        self.assertFalse(
+            record_rating("tenant-a-1", "up", self.database_path, tenant_id="tenant-b")
+        )
+        self.assertTrue(record_rating("tenant-a-1", "up", self.database_path, tenant_id="tenant-a"))
+
+    def test_existing_db_without_tenant_column_migrates(self):
+        legacy_path = Path(self.temporary_directory.name) / "legacy.sqlite3"
+        with closing(sqlite3.connect(legacy_path)) as connection:
+            connection.execute(
+                """
+                CREATE TABLE request_metrics (
+                    request_id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL,
+                    method TEXT NOT NULL, route TEXT NOT NULL,
+                    status_code INTEGER NOT NULL, latency_ms REAL NOT NULL,
+                    retrieved_chunks INTEGER, citation_count INTEGER,
+                    critic_passed INTEGER, task_type TEXT,
+                    rating TEXT, CHECK (critic_passed IS NULL OR critic_passed IN (0, 1))
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO request_metrics VALUES ('old-1', '2026-12-10T00:00:00+00:00',"
+                " 'POST', '/api/v1/query', 200, 5.0, NULL, NULL, NULL, NULL, NULL)"
+            )
+            connection.commit()
+
+        initialize_metrics_store(legacy_path)
+        record_request(
+            "new-1",
+            "POST",
+            "/api/v1/query",
+            200,
+            5.0,
+            path=legacy_path,
+            tenant_id="tenant-a",
+        )
+
+        dashboard = read_dashboard_metrics(path=legacy_path)
+        self.assertEqual(dashboard["summary"]["total_requests"], 2)
+
     def test_prune_removes_rows_older_than_retention(self):
         record_request(
             "old-request",

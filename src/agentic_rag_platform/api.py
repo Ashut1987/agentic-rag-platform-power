@@ -127,9 +127,9 @@ app.add_middleware(
 TRACKED_ROUTES = {"/api/v1/query", "/api/v1/tasks"}
 
 
-async def _record_request_safely(*args) -> None:
+async def _record_request_safely(*args, **kwargs) -> None:
     try:
-        await run_in_threadpool(record_request, *args)
+        await run_in_threadpool(record_request, *args, **kwargs)
     except Exception as error:
         logger.warning(
             "Request metrics could not be recorded (%s).",
@@ -163,6 +163,7 @@ async def collect_request_metrics(request: Request, call_next):
                 getattr(request.state, "citation_count", None),
                 getattr(request.state, "critic_passed", None),
                 getattr(request.state, "task_type", None),
+                tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
             )
             raise
 
@@ -176,6 +177,7 @@ async def collect_request_metrics(request: Request, call_next):
             getattr(request.state, "citation_count", None),
             getattr(request.state, "critic_passed", None),
             getattr(request.state, "task_type", None),
+            tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
         )
         response.headers["X-Request-ID"] = request_id
         return response
@@ -230,16 +232,24 @@ class FeedbackRequest(BaseModel):
 def get_principal(request: Request) -> Principal:
     settings = load_settings()
     if settings.auth_mode == "disabled":
-        return Principal.anonymous()
+        principal = Principal.anonymous()
+        state = getattr(request, "state", None)
+        if state is not None:
+            state.principal = principal
+        return principal
     service = AuthService(settings)
     try:
-        return service.resolve_principal(
+        principal = service.resolve_principal(
             request.headers, tenant_header=request.headers.get("X-Tenant-Id")
         )
     except PermissionError as error:
         raise HTTPException(status_code=403, detail="Forbidden.") from error
     except ValueError as error:
         raise HTTPException(status_code=401, detail="Authentication required.") from error
+    state = getattr(request, "state", None)
+    if state is not None:
+        state.principal = principal
+    return principal
 
 
 def require_scopes(*scopes: str):
@@ -453,14 +463,25 @@ def require_monitoring_key(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Monitoring API key required.")
 
 
+def _principal_tenant_id(http_request: Request) -> Optional[str]:
+    if load_settings().auth_mode == "disabled":
+        return None
+    principal = getattr(http_request.state, "principal", None)
+    return principal.tenant_id if principal is not None else None
+
+
 @app.get("/api/v1/monitoring/summary", dependencies=[Depends(require_monitoring_key)])
-def monitoring_summary(days: int = Query(default=7, ge=1, le=90)):
-    return read_dashboard_metrics(days=days)
+def monitoring_summary(http_request: Request, days: int = Query(default=7, ge=1, le=90)):
+    return read_dashboard_metrics(days=days, tenant_id=_principal_tenant_id(http_request))
 
 
 @app.post("/api/v1/monitoring/ratings", dependencies=[Depends(require_monitoring_key)])
-def submit_feedback(request: FeedbackRequest):
-    if not record_rating(request.request_id, request.rating):
+def submit_feedback(request: FeedbackRequest, http_request: Request):
+    if not record_rating(
+        request.request_id,
+        request.rating,
+        tenant_id=_principal_tenant_id(http_request),
+    ):
         raise HTTPException(status_code=404, detail="Query request was not found.")
     return {"status": "saved"}
 

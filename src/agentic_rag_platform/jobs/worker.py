@@ -12,6 +12,7 @@ execution and before recording success). Run as a separate process:
 import argparse
 import asyncio
 import logging
+import time
 import uuid
 from contextlib import suppress
 from typing import Optional
@@ -39,6 +40,7 @@ class JobWorker:
         lease_seconds: float = 300,
         poll_interval_seconds: float = 1.0,
         retry_base_seconds: float = 2.0,
+        payload_retention_days: int = 7,
     ) -> None:
         self.store = store
         self.registry = registry
@@ -46,6 +48,8 @@ class JobWorker:
         self.lease_seconds = lease_seconds
         self.poll_interval_seconds = poll_interval_seconds
         self.retry_base_seconds = retry_base_seconds
+        self.payload_retention_days = payload_retention_days
+        self._last_purge_at = 0.0
 
     def _principal_for(self, job: JobRecord) -> Optional[Principal]:
         if not job.tenant_id:
@@ -74,6 +78,13 @@ class JobWorker:
             return
 
     async def run_once(self) -> bool:
+        if time.monotonic() - self._last_purge_at > 3600:
+            self._last_purge_at = time.monotonic()
+            purged = await asyncio.to_thread(
+                self.store.purge_terminal_payloads, self.payload_retention_days
+            )
+            if purged:
+                logger.info("Purged payload/result from %d terminal jobs.", purged)
         await asyncio.to_thread(self.store.reap_expired_leases)
         job = await asyncio.to_thread(self.store.claim_one, self.worker_id, self.lease_seconds)
         if job is None:
@@ -153,6 +164,7 @@ def main() -> None:
         worker_id=args.worker_id,
         lease_seconds=args.lease_seconds,
         poll_interval_seconds=args.poll_interval,
+        payload_retention_days=getattr(settings, "job_payload_retention_days", 7),
     )
     if args.once:
         asyncio.run(worker.run_once())
