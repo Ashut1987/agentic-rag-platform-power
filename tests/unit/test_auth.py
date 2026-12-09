@@ -207,6 +207,19 @@ class RateLimiterTests(unittest.TestCase):
     def test_zero_limit_disables(self):
         self.assertTrue(RateLimiter().allow("k", 0, now=1000.0))
 
+    def test_sqlite_limiter_shared_across_instances(self):
+        from agentic_rag_platform.auth.rate_limit import SqliteRateLimiter
+
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "app.sqlite3"
+            first = SqliteRateLimiter(db)
+            second = SqliteRateLimiter(db)
+
+            self.assertTrue(first.allow("user@x.test:/login", 2, now=60000.0))
+            self.assertTrue(second.allow("user@x.test:/login", 2, now=60010.0))
+            self.assertFalse(first.allow("user@x.test:/login", 2, now=60020.0))
+            self.assertTrue(second.allow("user@x.test:/login", 2, now=60061.0))
+
 
 class CliTests(unittest.TestCase):
     def test_provision_then_authenticate(self):

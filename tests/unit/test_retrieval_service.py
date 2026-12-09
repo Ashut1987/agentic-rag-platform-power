@@ -234,6 +234,53 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
+    def test_onnx_embedding_provider_pools_and_normalizes(self):
+        import numpy as np
+
+        from agentic_rag_platform.providers.embeddings import OnnxEmbeddingProvider
+
+        class FakeEncoding:
+            def __init__(self, ids):
+                self.ids = ids
+                self.attention_mask = [1] * len(ids)
+
+        class FakeTokenizer:
+            def token_to_id(self, _token):
+                return 0
+
+            def encode_batch(self, texts, add_special_tokens=True):
+                return [FakeEncoding([1, len(text)]) for text in texts]
+
+        class FakeInput:
+            name = "input_ids"
+
+        class FakeSession:
+            def get_inputs(self):
+                return [FakeInput()]
+
+            def run(self, _outputs, feed):
+                ids = feed["input_ids"].astype(np.float64)
+                hidden = np.stack([ids, ids * 2, np.ones_like(ids)], axis=-1)
+                return [hidden]
+
+        provider = OnnxEmbeddingProvider(
+            "intfloat/multilingual-e5-small",
+            revision="614241f622f53c4eeff9890bdc4f31cfecc418b3",
+            query_prefix="query: ",
+            passage_prefix="passage: ",
+            normalize=True,
+            session_factory=lambda _name, revision=None: FakeSession(),
+            tokenizer_factory=lambda _name, revision=None: FakeTokenizer(),
+        )
+
+        query_vector = provider.embed_query("leave")
+        doc_vectors = provider.embed_documents(["leave policy", "payroll dates"])
+
+        self.assertEqual(len(query_vector), 3)
+        self.assertEqual(len(doc_vectors), 2)
+        self.assertAlmostEqual(sum(v * v for v in query_vector), 1.0, places=6)
+        self.assertEqual(provider.dimension(), 3)
+
     def test_bge_m3_embedding_profile_builds_lazy_provider(self):
         profile = RetrievalProfile.model_validate(
             {

@@ -142,6 +142,24 @@ class RequestMetricsTests(unittest.TestCase):
         dashboard = read_dashboard_metrics(path=legacy_path)
         self.assertEqual(dashboard["summary"]["total_requests"], 2)
 
+    def test_repeat_query_rate_from_query_hashes(self):
+        for index, qhash in enumerate(["h1", "h1", "h2"]):
+            record_request(
+                f"req-{index}",
+                "POST",
+                "/api/v1/query",
+                200,
+                10.0,
+                path=self.database_path,
+                query_hash=qhash,
+            )
+
+        dashboard = read_dashboard_metrics(path=self.database_path)
+
+        self.assertEqual(dashboard["summary"]["repeat_query_rate_pct"], 33.3)
+        hashes = {row["query_hash"] for row in dashboard["recent_requests"]}
+        self.assertEqual(hashes, {"h1", "h2"})
+
     def test_prune_removes_rows_older_than_retention(self):
         record_request(
             "old-request",

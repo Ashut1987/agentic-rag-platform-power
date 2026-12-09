@@ -260,6 +260,14 @@ PgVectorStore; live-validated cross-namespace blocking), per-tenant/IP
 rate limiting (`RATE_LIMIT_PER_MINUTE`, stricter login throttle), a
 backup/restore runbook (`docs/runbooks/backup-restore.md`), and split
 API/UI Docker images (multi-stage targets; UI image verified at 876MB
-with no torch). Remaining: multi-replica rate limiting (Redis/DB-backed),
-ONNX embedding adapter, load/security testing.
+with no torch). Completed since: DB-backed (SQLite) shared rate limiting
+for multi-process deployments (`RATE_LIMIT_STORE=sqlite`), repeat-query-rate
+telemetry from hashed query fingerprints (ADR 0002 prerequisite — no prompt
+text stored), an ONNX embedding provider (onnxruntime + tokenizers
+mean-pooling; live-verified for the pinned e5-small export; default backend
+for e5-small), and a lightweight concurrent load-smoke script
+(`scripts/load_test.py`). Remaining: Redis/Postgres-backed limiting for true
+multi-host replicas, removing torch/sentence-transformers from the API image
+once every catalog model has an ONNX backend, formal load/security testing
+campaigns.
 

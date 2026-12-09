@@ -43,6 +43,7 @@ class EmbeddingModelSpec:
     query_prefix: str = ""
     passage_prefix: str = ""
     normalize: bool = False
+    backend: str = "sentence-transformers"
 
 
 # The allowlist is a platform hard constraint: clients choose among these
@@ -65,6 +66,7 @@ EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
         query_prefix="query: ",
         passage_prefix="passage: ",
         normalize=True,
+        backend="onnx",
     ),
     # Quality/multilingual option for later presets (PR-C); listed now so
     # the catalog is the single place that grows.

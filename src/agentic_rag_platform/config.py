@@ -54,6 +54,7 @@ class PlatformSettings:
     auth_refresh_token_days: int = 7
     job_payload_retention_days: int = 7
     rate_limit_requests_per_minute: int = 0
+    rate_limit_store: str = "memory"
     oidc_issuer_url: Optional[str] = None
     oidc_audience: Optional[str] = None
     oidc_jwks_uri: Optional[str] = None
@@ -114,6 +115,10 @@ class PlatformSettings:
                 "auth_mode must be one of disabled, local, oidc, api_key, hybrid."
             )
         object.__setattr__(self, "auth_mode", auth_mode)
+        rate_store = (self.rate_limit_store or "").strip().lower()
+        if rate_store not in {"memory", "sqlite"}:
+            raise ConfigurationError("rate_limit_store must be 'memory' or 'sqlite'.")
+        object.__setattr__(self, "rate_limit_store", rate_store)
         if auth_mode in {"local", "hybrid"} and (
             not self.auth_jwt_secret or len(self.auth_jwt_secret) < 32
         ):
@@ -147,6 +152,7 @@ class PlatformSettings:
             auth_refresh_token_days=int(os.getenv("AUTH_REFRESH_TOKEN_DAYS", "7")),
             job_payload_retention_days=int(os.getenv("JOB_PAYLOAD_RETENTION_DAYS", "7")),
             rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "0")),
+            rate_limit_store=os.getenv("RATE_LIMIT_STORE", "memory"),
             oidc_issuer_url=os.getenv("OIDC_ISSUER_URL") or None,
             oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
             oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,

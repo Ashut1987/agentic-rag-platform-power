@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import hashlib
 import hmac
 import logging
 import time
@@ -14,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .application.workflows import TaskExecutionError, build_task_registry
-from .auth.rate_limit import RateLimiter
+from .auth.rate_limit import RateLimiter, SqliteRateLimiter
 from .auth.service import AuthService, Principal
 from .config import load_settings
 from .domain.tasks import (
@@ -128,6 +129,12 @@ app.add_middleware(
 TRACKED_ROUTES = {"/api/v1/query", "/api/v1/tasks"}
 
 
+def _query_hash(text: str) -> str:
+    """Stable fingerprint of a normalized question (never store raw text)."""
+    normalized = " ".join(text.lower().split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 async def _record_request_safely(*args, **kwargs) -> None:
     try:
         await run_in_threadpool(record_request, *args, **kwargs)
@@ -165,6 +172,7 @@ async def collect_request_metrics(request: Request, call_next):
                 getattr(request.state, "critic_passed", None),
                 getattr(request.state, "task_type", None),
                 tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
+                query_hash=getattr(request.state, "query_hash", None),
             )
             raise
 
@@ -179,6 +187,7 @@ async def collect_request_metrics(request: Request, call_next):
             getattr(request.state, "critic_passed", None),
             getattr(request.state, "task_type", None),
             tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
+            query_hash=getattr(request.state, "query_hash", None),
         )
         response.headers["X-Request-ID"] = request_id
         return response
@@ -254,6 +263,16 @@ def get_principal(request: Request) -> Principal:
 
 
 _rate_limiter = RateLimiter()
+_sqlite_limiters: dict = {}
+
+
+def _get_limiter(settings) -> object:
+    if getattr(settings, "rate_limit_store", "memory") == "sqlite":
+        key = str(settings.app_db_file)
+        if key not in _sqlite_limiters:
+            _sqlite_limiters[key] = SqliteRateLimiter(settings.app_db_file)
+        return _sqlite_limiters[key]
+    return _rate_limiter
 
 
 def require_scopes(*scopes: str):
@@ -262,10 +281,11 @@ def require_scopes(*scopes: str):
         request: Request = None,  # type: ignore[assignment]
     ) -> Principal:
         if "*" in principal.scopes or set(scopes) <= set(principal.scopes):
-            limit = load_settings().rate_limit_requests_per_minute
+            settings = load_settings()
+            limit = settings.rate_limit_requests_per_minute
             if limit > 0 and request is not None:
                 identity = principal.tenant_id or principal.user_id or "anonymous"
-                if not _rate_limiter.allow(f"{identity}:{request.url.path}", limit):
+                if not _get_limiter(settings).allow(f"{identity}:{request.url.path}", limit):
                     raise HTTPException(status_code=429, detail="Rate limit exceeded.")
             return principal
         raise HTTPException(status_code=403, detail="Insufficient scopes.")
@@ -324,8 +344,11 @@ def _auth_service_or_503() -> AuthService:
 
 @app.post("/auth/login", response_model=TokenResponse)
 def login(payload: LoginRequest):
-    limit = load_settings().rate_limit_requests_per_minute
-    if limit > 0 and not _rate_limiter.allow(f"login:{payload.email.lower()}", min(limit, 10)):
+    settings = load_settings()
+    limit = settings.rate_limit_requests_per_minute
+    if limit > 0 and not _get_limiter(settings).allow(
+        f"login:{payload.email.lower()}", min(limit, 10)
+    ):
         raise HTTPException(status_code=429, detail="Too many login attempts.")
     try:
         return _auth_service_or_503().authenticate_password(payload.email, payload.password)
@@ -384,6 +407,7 @@ async def query_agent_endpoint(
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
     _require_tenant(_principal)
+    http_request.state.query_hash = _query_hash(request.query)
     try:
         with trace_span(
             "query.execute",
@@ -508,6 +532,12 @@ async def execute_task_endpoint(
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
     _require_tenant(_principal)
+    _task_query = getattr(request, "query", None)
+    http_request.state.query_hash = _query_hash(
+        _task_query
+        if _task_query is not None
+        else "; ".join([*getattr(request, "sources", []), *getattr(request, "criteria", [])])
+    )
     http_request.state.task_type = request.task_type
     try:
         with trace_span(
