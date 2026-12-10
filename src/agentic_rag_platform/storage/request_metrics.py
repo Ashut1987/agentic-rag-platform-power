@@ -229,6 +229,22 @@ def read_dashboard_metrics(
             """,
             (cutoff, tenant_id, tenant_id),
         ).fetchall()
+        by_task_rows = connection.execute(
+            """
+            SELECT COALESCE(task_type, 'unclassified') AS task_type,
+                   COUNT(*) AS requests,
+                   COALESCE(SUM(status_code >= 400), 0) AS errors,
+                   COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                   COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                   COALESCE(SUM(tokens_in IS NULL AND tokens_out IS NULL), 0) AS unmeasured,
+                   AVG(latency_ms) AS avg_latency
+            FROM request_metrics
+            WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
+            GROUP BY COALESCE(task_type, 'unclassified')
+            ORDER BY requests DESC
+            """,
+            (cutoff, tenant_id, tenant_id),
+        ).fetchall()
         recent_rows = connection.execute(
             """
             SELECT request_id, occurred_at, method, route, status_code, latency_ms,
@@ -306,5 +322,20 @@ def read_dashboard_metrics(
     return {
         "summary": summary,
         "daily": [dict(row) for row in daily_rows],
+        "by_task_type": [
+            {
+                "task_type": row["task_type"],
+                "requests": row["requests"],
+                "errors": row["errors"],
+                "tokens_in": row["tokens_in"],
+                "tokens_out": row["tokens_out"],
+                "total_tokens": row["tokens_in"] + row["tokens_out"],
+                "unmeasured_requests": row["unmeasured"],
+                "avg_latency_ms": round(row["avg_latency"], 1)
+                if row["avg_latency"] is not None
+                else 0.0,
+            }
+            for row in by_task_rows
+        ],
         "recent_requests": recent_requests,
     }

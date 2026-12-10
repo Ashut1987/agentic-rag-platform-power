@@ -181,6 +181,66 @@ class RequestMetricsTests(unittest.TestCase):
             read_dashboard_metrics(path=self.database_path)["summary"]["total_requests"], 0
         )
 
+    def test_dashboard_groups_tokens_by_task_type(self):
+        record_request(
+            "task-a-1",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            10.0,
+            task_type="retrieve_answer",
+            path=self.database_path,
+            tenant_id="tenant-a",
+            tokens_in=100,
+            tokens_out=20,
+        )
+        record_request(
+            "task-a-2",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            30.0,
+            task_type="retrieve_answer",
+            path=self.database_path,
+            tenant_id="tenant-a",
+            tokens_in=50,
+            tokens_out=10,
+        )
+        record_request(
+            "task-a-3",
+            "POST",
+            "/api/v1/tasks",
+            500,
+            5.0,
+            task_type="extract",
+            path=self.database_path,
+            tenant_id="tenant-a",
+        )
+        record_request(
+            "task-b-1",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            10.0,
+            task_type="retrieve_answer",
+            path=self.database_path,
+            tenant_id="tenant-b",
+            tokens_in=999,
+            tokens_out=999,
+        )
+
+        dashboard = read_dashboard_metrics(path=self.database_path, tenant_id="tenant-a")
+        by_task = {row["task_type"]: row for row in dashboard["by_task_type"]}
+
+        self.assertEqual(by_task["retrieve_answer"]["requests"], 2)
+        self.assertEqual(by_task["retrieve_answer"]["tokens_in"], 150)
+        self.assertEqual(by_task["retrieve_answer"]["tokens_out"], 30)
+        self.assertEqual(by_task["retrieve_answer"]["total_tokens"], 180)
+        self.assertEqual(by_task["retrieve_answer"]["unmeasured_requests"], 0)
+        self.assertEqual(by_task["extract"]["requests"], 1)
+        self.assertEqual(by_task["extract"]["errors"], 1)
+        self.assertEqual(by_task["extract"]["unmeasured_requests"], 1)
+
     def test_rating_only_applies_to_a_recorded_chat_query(self):
         record_request(
             "task-1",
