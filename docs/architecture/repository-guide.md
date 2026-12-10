@@ -1,17 +1,19 @@
 # Repository guide
 
 This guide explains where application code, operational configuration, and
-delivery controls live in the repository. For runtime and extension boundaries,
-see the [architecture overview](./overview.md).
+delivery controls live in the repository. For runtime and extension
+boundaries, see the [architecture overview](./overview.md).
 
 ## Top-level files
 
 | Path | Purpose |
-| --- | --- |
-| `README.md` | Project summary, setup, API examples, and current scope |
+|---|---|
+| `README.md` | Project summary, setup, API examples, shipped scope, supported topologies, and known limits |
+| `NOTICE` | Licence statement (all rights reserved; evaluation viewing welcome) |
 | `pyproject.toml` | Python package metadata, CLI entry points, and tool configuration |
 | `requirements.txt` | Runtime dependency ranges used by the package and container |
-| `Dockerfile` | Non-root API/UI image build |
+| `Dockerfile` | Split non-root `api` (torch-free) and `ui` image targets |
+| `config/retrieval-profiles.yaml` | Versioned retrieval-profile registry (`bootstrap-general` default) |
 | `SECURITY.md` | Vulnerability reporting and security expectations |
 | `CONTRIBUTING.md` | Local development and contribution workflow |
 | `.env.example` | Names and safe defaults for local environment variables; copy to ignored `.env` |
@@ -25,72 +27,127 @@ see the [architecture overview](./overview.md).
 
 ## Application package
 
-Application code is under `src/agentic_rag_platform/`. The `src` layout keeps
-imports representative of an installed package rather than relying on the
-repository root being on `sys.path`.
+Application code is under `src/agentic_rag_platform/`. The `src` layout
+keeps imports representative of an installed package rather than relying
+on the repository root being on `sys.path`.
 
 | Path | Responsibility |
-| --- | --- |
-| `api.py` | FastAPI app, health/readiness endpoints, legacy query endpoint, and typed task endpoint |
-| `ui.py` | Streamlit chat client for the compatible query API |
-| `domain/tasks.py` | Request, response, citation, and result schemas for `retrieve_answer`, `extract`, and `compare` |
-| `application/workflows.py` | Explicit workflow registry, request orchestration, output validation, and Markdown rendering |
-| `retrieval/graph.py` | LangGraph retrieval, generation, and answer-quality workflow |
-| `ingestion/service.py` | TXT/PDF/DOCX loading, chunking, embedding, Pinecone upsert, and staged namespace activation |
-| `storage/active_namespace.py` | Active-corpus manifest adapter |
+|---|---|
+| `api.py` | FastAPI app: health/readiness, auth dependencies with AND scope checks, legacy query endpoint, typed task endpoints, async job endpoints, monitoring |
+| `ui.py` | Streamlit chat client with login gate when the API requires auth |
+| `config.py` | Central typed settings; `DEPLOYMENT_PROFILE=accelerator` validates fail-closed at startup |
+| `retrieval_profiles.py` | Retrieval-profile registry loading and validation |
+| `domain/tasks.py` | Request, response, citation, and result schemas for `retrieve_answer`, `extract`, `compare` |
+| `domain/profiles.py` | Versioned retrieval-profile contracts and hard constraints |
+| `application/workflows.py` | Explicit bounded workflow registry, output validation, critic handling, Markdown rendering |
+| `providers/vector_store.py` | `VectorStore` port and Pinecone adapter |
+| `providers/pgvector_store.py` | pgvector adapter with hybrid keyword search for RRF fusion |
+| `providers/embeddings.py` | Embedding provider port; HuggingFace and ONNX adapters with pinned revisions |
+| `providers/llm.py` | OpenAI-compatible LLM provider construction |
+| `providers/reranking.py` | Reranker port; lexical, cross-encoder, and ONNX adapters |
+| `retrieval/service.py` | Profile-driven retrieval execution (candidates, fusion, rerank, expansion) |
+| `retrieval/graph.py` | LangGraph generation/critic workflow; schema-bound critic with bounded fallback |
+| `retrieval/embeddings.py` | Lazy embedding wrapper used by the graph |
+| `ingestion/service.py` | TXT/PDF/DOCX loading, chunking, embedding, staged upsert, namespace activation |
+| `ingestion/chunkers.py` | Token-aware recursive chunker implementations |
+| `auth/store.py` | App DB schema: tenants, users, memberships, closed role enum + role→scope mapping, API keys, refresh sessions, tenant profiles/corpus |
+| `auth/service.py` | Principal resolution for disabled/local/OIDC/API-key modes; role-derived scopes |
+| `auth/passwords.py` | Argon2id password hashing |
+| `auth/tokens.py` | HS256 JWT access tokens and rotating refresh sessions |
+| `auth/oidc.py` | JWKS-based OIDC verification and just-in-time user linking |
+| `auth/rate_limit.py` | Rate limiters: in-memory, SQLite, and shared Postgres store |
+| `auth/cli.py` | `agentic-rag-auth` provisioning CLI (tenants, users, API keys) |
+| `jobs/worker.py` | `agentic-rag-worker`: lease/heartbeat job execution with job-scoped principal and telemetry |
+| `profiling/fingerprint.py` | Corpus signal extraction for the profiler |
+| `profiling/models.py` | Profiler requirement/result models |
+| `profiling/selector.py` | Advisory profile-dial recommendation (`agentic-rag-profile-corpus`) |
+| `evaluation/models.py`, `evaluation/runner.py` | Offline retrieval-quality harness: Recall@k, MRR, nDCG, latency (`agentic-rag-evaluate`) |
+| `observability/tracing.py` | OpenTelemetry spans, LLM payload opt-in, per-request token usage accumulator |
+| `storage/jobs.py` | DB-backed durable job queue (leases, idempotency, persisted scopes, payload purge) |
+| `storage/request_metrics.py` | Tenant-scoped request/job telemetry and dashboard aggregates (incl. token totals) |
+| `storage/active_namespace.py` | Active-corpus manifest adapter (demo profile) |
+| `storage/prune.py` | Stale staging-namespace cleanup |
 
-The workflow registry is intentionally bounded in code. Adding a task means
-defining its typed contract, implementing and registering its workflow, then
-covering it with tests; it does not create an unbounded autonomous agent.
+The workflow registry is intentionally bounded in code. Adding a task
+means defining its typed contract, implementing and registering its
+workflow, then covering it with tests; it does not create an unbounded
+autonomous agent.
 
-## Tests and documentation
+## Tests
 
 | Path | Purpose |
-| --- | --- |
-| `tests/unit/test_core.py` | Core API and retrieval behavior tests |
-| `tests/unit/test_tasks.py` | Task schemas, registry routing, outputs, and staged ingestion tests |
-| `docs/architecture/overview.md` | Runtime flow, repository boundaries, and scale path |
+|---|---|
+| `tests/unit/test_core.py` | Core config, graph routing, and critic verdict parsing |
+| `tests/unit/test_tasks.py` | Task schemas, registry routing, workflow outputs, malformed-critic warnings |
+| `tests/unit/test_auth.py` | Password/JWT/OIDC/API-key auth, role scopes, AND scope semantics, job-read gate, fail-closed profile validation, rate limiters |
+| `tests/unit/test_tenant_isolation.py` | Tenant routing, namespace derivation, cross-tenant denial |
+| `tests/unit/test_jobs.py` | Durable queue: leases, retries, idempotency, cancellation, persisted scopes, worker telemetry |
+| `tests/unit/test_profiles.py` | Profile registry, inheritance, and hard constraints |
+| `tests/unit/test_retrieval_service.py` | Hybrid retrieval, RRF fusion, reranking, parent expansion |
+| `tests/unit/test_pgvector_store.py` | pgvector adapter behaviour with a doubled connection |
+| `tests/unit/test_profiling.py` | Corpus profiler and selector recommendations |
+| `tests/unit/test_evaluation.py` | Golden-set evaluation metrics |
+| `tests/unit/test_request_metrics.py` | Telemetry recording, dashboard aggregates, token totals |
+| `tests/unit/test_tracing.py` | Span attributes and LLM usage accounting |
+| `tests/unit/test_prune.py` | Namespace prune safety rules |
+| `tests/integration/test_pgvector_live.py` | Live pgvector round-trip; runs only when `TEST_PGVECTOR_DSN` is set |
+| `tests/fixtures/golden-set.json` | Reviewable question/expected-source set for offline evaluation |
+
+Tests use mocks for external services; they must not require Pinecone or
+Postgres credentials, private documents, or a running model (the single
+live integration test is opt-in via `TEST_PGVECTOR_DSN`).
+
+## Deployment, scripts, and documentation
+
+| Path | Purpose |
+|---|---|
+| `deploy/compose.yaml` | Demo profile (`api`/`ui`) and accelerator profile (`api`/`ui`/`worker`/`postgres` pgvector) with full env passthrough and loopback-only ports |
+| `deploy/postgres-init.sql` | Least-privilege roles (`rag_owner`/`rag_app`), pre-provisioned `rate_hits` table |
+| `deploy/postgres-rls.sql` | Row-level security policies for tenant tables |
+| `deploy/README.md` | Deployment overview, profiles, and production caveats |
+| `scripts/start-demo.ps1` | Demo-profile first boot (Pinecone + host model server) |
+| `scripts/start-accelerator.ps1` | Accelerator golden-path first boot: forces `DEPLOYMENT_PROFILE=accelerator` + pgvector, defaults rate limiting on, refuses the default Postgres password, seeds the tenant, ingests as owner, applies grants/RLS, starts the stack |
+| `scripts/smoke-accelerator.ps1` | End-to-end accelerator smoke: login → tenant query → async job via worker → tenant telemetry → cross-tenant negatives |
+| `scripts/load_test.py` | Local load-check helper |
+| `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, topologies |
 | `docs/architecture/repository-guide.md` | This file and codebase map |
-| `docs/architecture/remediation-goals.md` | Measurable goals and acceptance criteria for review fixes |
-| `docs/code-review-fix-compose-ui-healthcheck.md` | Review findings and remediation status |
-| `docs/adr/0001-src-layout-and-release.md` | Decision record for package layout and release boundaries |
-| `docs/security/threat-model.md` | Assets, trust boundaries, threats, and mitigations |
+| `docs/architecture/chunking-embedding-retrieval-strategy.md` | Chunking/embedding/retrieval strategy decisions |
+| `docs/architecture/pilot-hardening-plan.md` | Milestone 5 gates G1–G4, claims register, pilot metrics |
+| `docs/architecture/remediation-goals.md` | Measurable goals and acceptance criteria per milestone |
+| `docs/architecture/branching-strategy.md` | Branch, pull-request, protection, and release flow |
+| `docs/adr/0001-src-layout-and-release.md` | Package layout and release-boundary decision |
+| `docs/adr/0002-response-cache-strategy.md` | Response-cache decision: parked pending measured repeat rates |
+| `docs/security/threat-model.md` | Assets, trust boundaries, threats, mitigations, explicit non-claims |
 | `docs/runbooks/poc-demo.md` | Build, deploy, verify, and present a local POC |
-
-Tests use mocks for external services; they should not require Pinecone
-credentials, private documents, or a running model.
-
-## Deployment and automation
-
-| Path | Purpose |
-| --- | --- |
-| `deploy/compose.yaml` | Loopback-only local API and UI services, persistent named volumes, and container hardening |
-| `deploy/README.md` | Deployment overview and production caveats |
-| `.github/workflows/ci.yml` | Python-version matrix, lint, tests, package checks, and container configuration validation |
-| `.github/workflows/security.yml` | Dependency review/audit, Bandit, secret scanning, and container scanning |
+| `docs/runbooks/backup-restore.md` | Backup and restore procedures for pilot data |
+| `.github/workflows/ci.yml` | Python-version matrix, lint, tests, package checks, container configuration validation |
+| `.github/workflows/security.yml` | Dependency review/audit, Bandit, secret scanning, container scanning |
 | `.github/workflows/codeql.yml` | CodeQL analysis |
-| `.github/workflows/release.yml` | Tag-triggered GHCR image publication with SBOM and provenance |
+| `.github/workflows/release.yml` | Tag-triggered GHCR container publication with SBOM, provenance attestation, and GitHub Release |
 | `.github/dependabot.yml` | Scheduled dependency and GitHub Actions update proposals |
 | `.github/CODEOWNERS` | Default code ownership |
 | `.github/pull_request_template.md` | Pull request description and validation checklist |
 
-The release workflow publishes an image; it does not deploy to a cloud
-environment. Compose is for a controlled single-host POC, not a production
-deployment template.
+The release workflows publish images; they deploy to no cloud
+environment. Compose is a controlled single-host deployment for demo and
+consultant-led pilots, published with the known limits in the README.
 
 ## Local-only data and state
 
-The following paths are created or populated locally and are not intended for
-Git:
+The following paths are created or populated locally and are not intended
+for Git:
 
-- `.env`: credentials and local settings; start from `.env.example`.
-- `data_source/`: approved documents to ingest; the Compose API mounts this
-  directory read-only.
+- `.env`: credentials and local settings; start from `.env.example`
+  (`.env.accelerator-smoke` is a git-ignored variant for the accelerator smoke).
+- `data_source/`: approved documents to ingest; the Compose API mounts
+  this directory read-only.
 - `.state/`: local active-corpus manifest when running outside Compose.
-- `models/`: optional local model files; these are not distributed with the
-  application.
-- Compose named volumes: active-corpus state and the Hugging Face embedding
-  cache.
+- `models/`: optional local model files; these are not distributed with
+  the application.
+- Compose named volumes: `corpus-state` (app DB, request metrics, active
+  namespace), `embedding-cache` (Hugging Face/ONNX model cache), and
+  `pgdata-accelerator` (pgvector data for the accelerator profile).
 
-Do not add real credentials, proprietary documents, or model weights to the
-repository. Review [SECURITY.md](../../SECURITY.md) before using sensitive data.
+Do not add real credentials, proprietary documents, or model weights to
+the repository. Review [SECURITY.md](../../SECURITY.md) before using
+sensitive data.

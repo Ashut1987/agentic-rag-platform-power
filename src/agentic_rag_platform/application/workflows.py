@@ -329,6 +329,11 @@ def build_task_registry(
         )
         retrieved_chunk_count = len(_chunks(state))
         chunks = [] if state.get("rejected") else _chunks(state)
+        warnings: list[str] = []
+        if state.get("critic_malformed"):
+            warnings.append(
+                "Critic output was malformed; answer returned without critic verification."
+            )
         return _response(
             request,
             RetrieveAnswerResult(
@@ -336,6 +341,7 @@ def build_task_registry(
                 answer=state["generation"],
             ),
             _citations(chunks),
+            warnings=warnings,
             retrieved_chunk_count=retrieved_chunk_count,
             critic_passed=(
                 None if state.get("critic_malformed") else not bool(state.get("rejected"))

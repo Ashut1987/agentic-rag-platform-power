@@ -301,11 +301,13 @@ def _get_limiter(settings) -> object:
 
 
 def require_scopes(*scopes: str):
+    """AND semantics: the principal must hold *all* required scopes (or `*`)."""
+
     def dep(
         principal: Principal = Depends(get_principal),
         request: Request = None,  # type: ignore[assignment]
     ) -> Principal:
-        if "*" in principal.scopes or bool(set(scopes) & set(principal.scopes)):
+        if "*" in principal.scopes or set(scopes).issubset(principal.scopes):
             settings = load_settings()
             limit = settings.rate_limit_requests_per_minute
             if limit > 0 and request is not None:
@@ -675,7 +677,7 @@ def list_task_jobs(
     http_request: Request,
     limit: int = Query(default=50, ge=1, le=200),
     status: Optional[str] = Query(default=None),
-    _principal: Principal = Depends(require_scopes("tasks:read", "jobs:read")),
+    _principal: Principal = Depends(require_scopes("jobs:read")),
 ):
     _require_tenant(_principal)
     records = _job_store(http_request).list_jobs(
@@ -688,7 +690,7 @@ def list_task_jobs(
 def get_task_job(
     job_id: str,
     http_request: Request,
-    _principal: Principal = Depends(require_scopes("tasks:read", "jobs:read")),
+    _principal: Principal = Depends(require_scopes("jobs:read")),
 ):
     _require_tenant(_principal)
     record = _job_store(http_request).get(job_id, tenant_id=_principal.tenant_id)

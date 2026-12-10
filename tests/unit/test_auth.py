@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from agentic_rag_platform.auth.passwords import hash_password, verify_password
 from agentic_rag_platform.auth.rate_limit import RateLimiter
 from agentic_rag_platform.auth.service import AuthService, Principal
-from agentic_rag_platform.auth.store import AppDbStore
+from agentic_rag_platform.auth.store import ROLE_SCOPES, AppDbStore
 from agentic_rag_platform.config import ConfigurationError, PlatformSettings
 
 SECRET = "test-secret-at-least-32-characters-long"  # pragma: allowlist secret
@@ -217,6 +217,63 @@ class SettingsAndDependencyTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as caught:
             dep(limited)
         self.assertEqual(caught.exception.status_code, 403)
+
+    def test_require_scopes_uses_and_semantics(self):
+        from agentic_rag_platform import api
+
+        dep = api.require_scopes("tasks:read", "jobs:read")
+        partial = Principal(
+            user_id="u1",
+            email="a@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=["reader"],
+            scopes={"tasks:read"},
+            auth_type="jwt",
+        )
+        with self.assertRaises(HTTPException) as caught:
+            dep(partial)
+        self.assertEqual(caught.exception.status_code, 403)
+
+        full = Principal(
+            user_id="u1",
+            email="a@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=["reader"],
+            scopes={"tasks:read", "jobs:read"},
+            auth_type="jwt",
+        )
+        self.assertIs(dep(full), full)
+
+    def test_monitor_and_ingestor_cannot_read_jobs(self):
+        from agentic_rag_platform import api
+
+        dep = api.require_scopes("jobs:read")
+        for role in ("monitor", "ingestor"):
+            principal = Principal(
+                user_id="u1",
+                email="a@b.test",
+                tenant_id="t1",
+                tenant_slug="acme",
+                roles=[role],
+                scopes=set(ROLE_SCOPES[role]),
+                auth_type="jwt",
+            )
+            with self.assertRaises(HTTPException) as caught:
+                dep(principal)
+            self.assertEqual(caught.exception.status_code, 403, role)
+
+        reader = Principal(
+            user_id="u2",
+            email="r@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=["reader"],
+            scopes=set(ROLE_SCOPES["reader"]),
+            auth_type="jwt",
+        )
+        self.assertIs(dep(reader), reader)
 
     def test_missing_credentials_rejected_when_enabled(self):
         from agentic_rag_platform import api

@@ -16,16 +16,23 @@ src/agentic_rag_platform/
   api.py
   ui.py
   config.py           Central typed settings (validated at startup)
-  domain/             Typed task contracts
+  domain/             Typed task contracts and retrieval profiles
   application/        Bounded workflow registry and orchestration
   providers/          VectorStore (Pinecone/pgvector) / Embedding / LLM / Reranker ports and adapters
   retrieval/          LangGraph workflow + RetrievalService (profile-driven)
-  ingestion/          Document parsing and staged ingestion
-  observability/      OpenTelemetry tracing (OTLP export opt-in)
-  storage/            Active-corpus manifest adapter
+  ingestion/          Document parsing, chunkers, and staged ingestion
+  auth/                 App DB store, passwords, tokens, OIDC, rate limiting, provisioning CLI
+  jobs/                 Durable job worker (lease/heartbeat execution)
+  profiling/            Corpus fingerprinting and advisory profile selection
+  evaluation/           Offline retrieval-quality harness (Recall@k/MRR/nDCG)
+  observability/      OpenTelemetry tracing (OTLP export opt-in) + token usage accounting
+  storage/            Job queue, request metrics, active-corpus manifest, namespace prune
 tests/unit/           Deterministic tests with mocked external services
-docs/                 Architecture, ADRs, and threat model
-deploy/               Local hardened Compose deployment
+tests/fixtures/       Golden set for offline retrieval evaluation
+config/               Retrieval-profile registry (bootstrap-general default)
+scripts/              Demo/accelerator start scripts and accelerator smoke test
+docs/                 Architecture, ADRs, runbooks, and threat model
+deploy/               Demo + accelerator Compose profiles, Postgres init/RLS SQL
 .github/workflows/    CI, security, CodeQL, and container release
 ```
 
@@ -39,7 +46,8 @@ describes branch names, pull requests, protections, and releases.
 ## Requirements and setup
 
 - Python 3.11, 3.12, or 3.13
-- A Pinecone index/API key
+- A vector store for the chosen topology: a Pinecone index/API key (demo
+  profile) or Postgres with pgvector (accelerator profile)
 - `llama-server` with an OpenAI-compatible `/v1` endpoint
 - A local model file (not included in this repository)
 
@@ -51,7 +59,9 @@ pip install -e ".[dev]"
 Copy-Item .env.example .env
 ```
 
-Set `PINECONE_API_KEY` in `.env`, then start a local model server. For example:
+Set `PINECONE_API_KEY` in `.env` (demo profile), or the `POSTGRES_*` /
+auth variables for the accelerator profile (see `deploy/README.md`), then
+start a local model server. For example:
 
 ```powershell
 llama-server --model .\models\your-model.gguf `
@@ -73,12 +83,14 @@ agentic-rag-ingest
 ```
 
 Ingestion creates a unique staging namespace, upserts stable document/chunk
-vectors, waits for Pinecone's namespace vector count to match the uploaded count,
-then atomically switches `ACTIVE_NAMESPACE_FILE` to the validated namespace.
-The previously active namespace is retained if staging or validation fails, and
-old namespaces are not automatically deleted. The manifest file must be on
-storage shared by all API instances; use a transactional shared store instead
-before deploying multiple instances without shared local storage.
+vectors, verifies the staged vector count matches the uploaded count, then
+atomically switches the active-corpus pointer (`ACTIVE_NAMESPACE_FILE` in
+the demo profile; the app-DB tenant manifest in auth-enabled modes) to the
+validated namespace. The previously active namespace is retained if staging
+or validation fails; stale staging namespaces are pruned by the prune
+utility. In the demo profile the manifest file must sit on storage shared
+by all API instances; auth-enabled deployments track the active corpus in
+the app DB instead (see Supported topologies).
 
 Each supported source path is indexed separately by default so exact-source
 comparison works even when two files contain identical text. Set
@@ -209,7 +221,25 @@ set. Tenant isolation (M4c): ingest per tenant with
 `<base>-<slug>` namespace using the tenant's DB-stored profile, with the
 active corpus tracked in the app DB; authenticated requests are routed to
 their tenant's namespace/profile/corpus, and tenant selection is required
-in auth-enabled modes. Telemetry tenant scoping and UI login are follow-ups.
+in auth-enabled modes. Telemetry is tenant-scoped (monitoring reads
+require `monitor:read` and return only the caller's tenant rows), and the
+Streamlit UI provides a login form whenever the API has auth enabled.
+
+Human roles are a closed enum validated at write time, mapped to
+least-privilege scopes (scope checks are AND semantics — every required
+scope must be held):
+
+| Role | Scopes |
+|---|---|
+| `owner`, `admin` | `*` (tenant-wide) |
+| `ingestor` | `tasks:create`, `tasks:read`, `jobs:cancel`, `tenants:ingest` |
+| `reader` | `tasks:create`, `tasks:read`, `jobs:read` |
+| `monitor` | `monitor:read`, `tasks:read` |
+
+Job list/get require `jobs:read`, so `monitor` and `ingestor` principals
+cannot read job results; cancellation requires `jobs:cancel`. API keys
+carry their own explicit scope sets. The worker executes jobs with only
+the scopes persisted on the job row at enqueue time — never a wildcard.
 
 ## Durable async jobs (Milestone 4d)
 
@@ -223,17 +253,63 @@ as terminal, and reclaims expired leases from crashed workers. Jobs are
 tenant-scoped in auth-enabled modes; payloads/results live in the app DB —
 treat that database as sensitive at rest.
 
-## Current scope and next milestones
+## Current scope
 
-The task endpoint executes requests synchronously with a configured timeout.
-Durable job storage, status/cancellation endpoints, human approval interrupts,
-distributed active-corpus state, distributed tracing, authentication/tenant
-isolation, and production deployment controls remain future work. The monitoring
-critic rate is a proxy; retrieval quality still needs
-a reviewed question/evidence fixture before measuring Recall@k, MRR, or nDCG;
-the repository does not invent ground-truth labels. Before using real documents,
-review data retention, access control, and privacy requirements. Local data,
-model weights, and `.env` files are excluded from Git.
+Shipped in this repository today:
+
+- **Typed task API** — `retrieve_answer`, `extract`, and `compare` over
+  cited, profile-driven retrieval, plus the legacy `/api/v1/query`.
+  Critics bind a JSON-schema response format with one bounded plain
+  retry; malformed-after-retry returns `critic_passed=null` with a
+  visible warning instead of a false rejection.
+- **Profile-driven retrieval** — versioned profiles (`bootstrap-general`
+  default), hybrid pgvector retrieval with RRF fusion where supported,
+  reranking and parent expansion, an offline evaluation harness
+  (Recall@k/MRR/nDCG/latency against a reviewed golden set — the
+  repository invents no ground-truth labels), and an advisory corpus
+  profiler whose recommendations a human approves before evaluation.
+- **Selectable authentication and tenant isolation** — `disabled`
+  (loopback dev), `local` (Argon2id + JWT), `oidc` (JWKS federation),
+  `api_key` (scoped service keys), or `hybrid`; closed role enum with
+  least-privilege scopes; per-tenant namespaces, profiles, and active
+  corpora; tenant-scoped telemetry with LLM token accounting.
+- **Durable async jobs** — DB-backed queue with leases/heartbeats,
+  backoff retries, per-tenant idempotency, cooperative cancellation,
+  persisted submitter scopes, and terminal-payload purge.
+- **Deployment** — demo and accelerator Compose profiles (see below),
+  first-boot scripts, a codified accelerator smoke test, split
+  torch-free `api` / `ui` Docker images (ONNX embedding/reranker
+  defaults), opt-in OpenTelemetry tracing, and token-usage spans.
+
+### Supported topologies
+
+| Topology | Services | Vector store / app DB | Auth posture | Use |
+|---|---|---|---|---|
+| Demo | `api`, `ui` (Compose default profile) | Pinecone + local files / SQLite | `AUTH_MODE=disabled` loopback defaults | Local evaluation on one machine |
+| Accelerator | `api`, `ui`, `worker`, `postgres` (pgvector) — `scripts/start-accelerator.ps1` | pgvector / SQLite app DB in shared volume | Fail-closed: auth on, rate limiting on with shared Postgres limiter store (`DEPLOYMENT_PROFILE=accelerator`) | Consultant-led client pilot on one host; the golden path |
+| Scale-out (roadmap) | Multi-host behind a gateway | Shared transactional stores for app DB, limiter, and metrics | Gateway-enforced limits; OIDC expected | Design direction only — single-host state is the documented limit today |
+
+### Known limits
+
+- **Single-host state:** the app DB (auth, jobs, telemetry) is one
+  SQLite file on a shared volume, and the demo active-corpus manifest
+  is a local file. Multi-replica deployment needs shared transactional
+  stores for those components, plus gateway-level limiting.
+- **One model endpoint:** a single configured OpenAI-compatible
+  endpoint serves generator and critic; there is no model routing by
+  task or tenant.
+- **No response cache:** exact-match/semantic response caching is
+  parked by ADR 0002 until repeat rates are measured on real workloads
+  (the repeat-query telemetry to measure them ships today).
+- **No currency budgets:** LLM token usage is measured per tenant/task
+  in telemetry, but per-tenant budget enforcement does not ship.
+- **Catalog constraints:** embedding/reranker choices come from a
+  pinned allowlist; the `bge-reranker-v2-m3` sentence-transformers
+  reranker is a local-only path absent from the slim Docker image.
+
+Before using real documents, review data retention, access control, and
+privacy requirements (see the [threat model](./docs/security/threat-model.md)).
+Local data, model weights, and `.env` files are excluded from Git.
 
 Run focused tests with:
 
