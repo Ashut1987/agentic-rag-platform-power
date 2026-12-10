@@ -77,5 +77,7 @@ jobs:
             pyproject.toml
       - name: Install package
         run: python -m pip install -e .
+      - name: Syntax-check shell wrappers
+        run: bash -n scripts/start-accelerator.sh scripts/smoke-accelerator.sh
       - name: Golden path smoke (fake model fixture, no host llama-server)
         run: python -m agentic_rag_platform.deployment ci-golden-path
