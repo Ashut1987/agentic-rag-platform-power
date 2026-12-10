@@ -241,6 +241,19 @@ cannot read job results; cancellation requires `jobs:cancel`. API keys
 carry their own explicit scope sets. The worker executes jobs with only
 the scopes persisted on the job row at enqueue time — never a wildcard.
 
+**Stake profiles (Milestone 6 #1)** let a client engagement declare its
+deployment posture once instead of scattering env edits: built-in presets
+`private-pilot` (local auth, accelerator topology, soft cap off) and
+`regulated-enterprise` (OIDC with verified-email linking forced, 30-day
+job retention, finite daily token cap), plus optional per-file overrides
+(`config/stake-profile.example.yaml`, no secrets). Pass it with
+`scripts/start-accelerator.ps1 -StakeFile <file>` or
+`agentic-rag-onboard --stake-file <file>`. Precedence: platform hard
+constraints > stake profile > retrieval-profile selection > generated
+defaults; explicit env-file values override stake-generated ones. A stake
+profile governs deployment dials only — retrieval dials stay owned by the
+versioned, evaluation-locked retrieval profile.
+
 ## Durable async jobs (Milestone 4d)
 
 Tasks can run asynchronously through a DB-backed queue: submit with
