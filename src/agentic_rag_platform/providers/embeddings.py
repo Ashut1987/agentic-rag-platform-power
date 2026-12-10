@@ -1,3 +1,4 @@
+import logging
 import threading
 from typing import Any, Callable, Dict, List, Optional, Protocol, runtime_checkable
 
@@ -5,6 +6,8 @@ import numpy as np
 
 from ..config import ConfigurationError
 from ..retrieval.embeddings import LazyHuggingFaceEmbeddings
+
+logger = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -118,6 +121,11 @@ class OnnxEmbeddingProvider:
         if self._session is None:
             with self._lock:
                 if self._session is None:
+                    repo_id = (
+                        self.model_name
+                        if "/" in self.model_name
+                        else f"sentence-transformers/{self.model_name}"
+                    )
                     if self._tokenizer_factory is not None:
                         self._tokenizer = self._tokenizer_factory(
                             self.model_name, revision=self.revision
@@ -126,7 +134,7 @@ class OnnxEmbeddingProvider:
                         from tokenizers import Tokenizer
 
                         self._tokenizer = Tokenizer.from_pretrained(
-                            self.model_name, revision=self.revision or "main"
+                            repo_id, revision=self.revision or "main"
                         )
                         self._tokenizer.enable_truncation(max_length=self.max_input_tokens)
                     if self._session_factory is not None:
@@ -138,10 +146,19 @@ class OnnxEmbeddingProvider:
                         from huggingface_hub import hf_hub_download
 
                         model_path = hf_hub_download(
-                            repo_id=self.model_name,
+                            repo_id=repo_id,
                             filename="onnx/model.onnx",
                             revision=self.revision,
                         )
+                        try:
+                            # Large exports (e.g. BGE-M3) reference external data.
+                            hf_hub_download(
+                                repo_id=repo_id,
+                                filename="onnx/model.onnx_data",
+                                revision=self.revision,
+                            )
+                        except Exception:  # noqa: BLE001 - optional external data file
+                            logger.debug("No ONNX external data file for %s.", repo_id)
                         self._session = ort.InferenceSession(
                             model_path, providers=["CPUExecutionProvider"]
                         )

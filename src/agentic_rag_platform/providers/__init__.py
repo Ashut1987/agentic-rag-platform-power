@@ -11,6 +11,7 @@ from .pgvector_store import PgVectorStore
 from .reranking import (
     CrossEncoderReranker,
     LexicalReranker,
+    OnnxCrossEncoderReranker,
     RerankerProvider,
     build_reranker,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "HuggingFaceEmbeddingProvider",
     "KeywordSearchStore",
     "LLMProvider",
+    "OnnxCrossEncoderReranker",
     "NamespaceAdminStore",
     "LexicalReranker",
     "PgVectorStore",

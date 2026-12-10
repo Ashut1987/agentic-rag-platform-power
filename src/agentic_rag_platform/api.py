@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .application.workflows import TaskExecutionError, build_task_registry
-from .auth.rate_limit import RateLimiter, SqliteRateLimiter
+from .auth.rate_limit import PostgresRateLimiter, RateLimiter, SqliteRateLimiter
 from .auth.service import AuthService, Principal
 from .config import load_settings
 from .domain.tasks import (
@@ -267,10 +267,16 @@ _sqlite_limiters: dict = {}
 
 
 def _get_limiter(settings) -> object:
-    if getattr(settings, "rate_limit_store", "memory") == "sqlite":
+    store = getattr(settings, "rate_limit_store", "memory")
+    if store == "sqlite":
         key = str(settings.app_db_file)
         if key not in _sqlite_limiters:
             _sqlite_limiters[key] = SqliteRateLimiter(settings.app_db_file)
+        return _sqlite_limiters[key]
+    if store == "postgres":
+        key = f"postgres:{settings.postgres_dsn}"
+        if key not in _sqlite_limiters:
+            _sqlite_limiters[key] = PostgresRateLimiter(settings.postgres_dsn)
         return _sqlite_limiters[key]
     return _rate_limiter
 

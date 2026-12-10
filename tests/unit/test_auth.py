@@ -207,6 +207,60 @@ class RateLimiterTests(unittest.TestCase):
     def test_zero_limit_disables(self):
         self.assertTrue(RateLimiter().allow("k", 0, now=1000.0))
 
+    def test_postgres_limiter_shared_across_instances(self):
+        from agentic_rag_platform.auth.rate_limit import PostgresRateLimiter
+
+        class FakeCursor:
+            def __init__(self, conn):
+                self._conn = conn
+                self._one = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params=()):
+                if sql.startswith("SELECT count FROM rate_hits"):
+                    self._one = (self._conn.counts.get(tuple(params), 0),)
+                elif sql.startswith("INSERT INTO rate_hits"):
+                    key = tuple(params)
+                    self._conn.counts[key] = self._conn.counts.get(key, 0) + 1
+                elif sql.startswith("DELETE FROM rate_hits"):
+                    cutoff = params[0]
+                    self._conn.counts = {
+                        k: v for k, v in self._conn.counts.items() if k[1] >= cutoff
+                    }
+
+            def fetchone(self):
+                return self._one
+
+        class FakePgConn:
+            def __init__(self):
+                self.counts = {}
+
+            def cursor(self):
+                return FakeCursor(self)
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        shared = FakePgConn()
+        first = PostgresRateLimiter("dsn", connection_factory=lambda: shared)
+        second = PostgresRateLimiter("dsn", connection_factory=lambda: shared)
+
+        self.assertTrue(first.allow("k", 2, now=60000.0))
+        self.assertTrue(second.allow("k", 2, now=60010.0))
+        self.assertFalse(first.allow("k", 2, now=60020.0))
+        self.assertTrue(second.allow("k", 2, now=60061.0))
+
     def test_sqlite_limiter_shared_across_instances(self):
         from agentic_rag_platform.auth.rate_limit import SqliteRateLimiter
 

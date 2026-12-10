@@ -116,9 +116,15 @@ class PlatformSettings:
             )
         object.__setattr__(self, "auth_mode", auth_mode)
         rate_store = (self.rate_limit_store or "").strip().lower()
-        if rate_store not in {"memory", "sqlite"}:
-            raise ConfigurationError("rate_limit_store must be 'memory' or 'sqlite'.")
+        if rate_store not in {"memory", "sqlite", "postgres"}:
+            raise ConfigurationError(
+                "rate_limit_store must be 'memory', 'sqlite', or 'postgres'."
+            )
         object.__setattr__(self, "rate_limit_store", rate_store)
+        if rate_store == "postgres" and not self.postgres_dsn:
+            raise ConfigurationError(
+                "POSTGRES_DSN is required when RATE_LIMIT_STORE=postgres."
+            )
         if auth_mode in {"local", "hybrid"} and (
             not self.auth_jwt_secret or len(self.auth_jwt_secret) < 32
         ):

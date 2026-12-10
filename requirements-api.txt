@@ -1,4 +1,7 @@
-# API image dependencies (requirements.txt minus the Streamlit UI stack)
+# API image dependencies (requirements.txt minus the Streamlit UI stack and
+# the torch/sentence-transformers stack: all shipped catalog embedding paths
+# and the base BGE reranker run on ONNX; the v2-m3 sentence-transformers
+# reranker path remains available in local dev via full requirements.txt)
 fastapi>=0.165.1,<1
 uvicorn[standard]>=0.55.0,<0.56
 httpx>=0.29.0,<0.30
@@ -13,7 +16,6 @@ PyJWT[crypto]>=2.8,<3
 langchain-core>=1.9.0,<2
 langgraph>=1.2.25,<2
 langchain-openai>=1.8.6,<2
-langchain-huggingface>=1.3.0,<2
 langchain-text-splitters>=1.2.0,<2
 
 # Observability (distributed tracing)
@@ -23,7 +25,6 @@ opentelemetry-exporter-otlp-proto-http>=1.46,<2
 
 # Local embeddings and document parsing
 pyyaml>=6.0.2,<7
-sentence-transformers>=6.3.0,<7
 onnxruntime>=1.20,<2
 tokenizers>=0.20,<1
 pypdf>=7.2.0,<8

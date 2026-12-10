@@ -56,6 +56,7 @@ EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
         max_input_tokens=256,
         dimension=384,
         revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        backend="onnx",
     ),
     # Bootstrap-general default: multilingual (incl. Hindi), CPU-feasible,
     # but requires query/passage prefixes and normalization.
@@ -75,6 +76,7 @@ EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
         dimension=1024,
         revision="5617a9f61b028005a4858fdac845db406aefb181",
         normalize=True,
+        backend="onnx",
     ),
 }
 
@@ -155,12 +157,15 @@ class RerankerModelSpec:
 
     max_input_tokens: int
     revision: str
+    backend: str = "sentence-transformers"
 
 
 # Cross-encoder allowlist (same hard-constraint pattern as embeddings).
 RERANKER_CATALOG: dict[str, RerankerModelSpec] = {
     "BAAI/bge-reranker-base": RerankerModelSpec(
-        max_input_tokens=512, revision="2cfc18c9415c912f9d8155881c133215df768a70"
+        max_input_tokens=512,
+        revision="2cfc18c9415c912f9d8155881c133215df768a70",
+        backend="onnx",
     ),
     "BAAI/bge-reranker-v2-m3": RerankerModelSpec(
         max_input_tokens=8192, revision="953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"

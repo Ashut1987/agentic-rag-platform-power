@@ -197,6 +197,58 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ranked[0]["score"], 10.0)
         self.assertEqual(len(seen_pairs), 2)
 
+    def test_onnx_cross_encoder_reranker_scores_pairs(self):
+        import numpy as np
+
+        from agentic_rag_platform.providers.reranking import OnnxCrossEncoderReranker
+
+        class FakeEncoding:
+            def __init__(self, ids, type_ids):
+                self.ids = ids
+                self.attention_mask = [1] * len(ids)
+                self.type_ids = type_ids
+
+        class FakeTokenizer:
+            def token_to_id(self, _token):
+                return 0
+
+            def encode(self, query, content):
+                ids = [1, len(query), len(content)]
+                return FakeEncoding(ids, [0, 0, 1])
+
+        class FakeInput:
+            def __init__(self, name):
+                self.name = name
+
+        class FakeSession:
+            def get_inputs(self):
+                return [FakeInput("input_ids"), FakeInput("token_type_ids")]
+
+            def run(self, _outputs, feed):
+                # Higher logit for the row whose content mentions zebra.
+                scores = []
+                for row in feed["input_ids"]:
+                    scores.append([2.0 if 6 in row else -1.0])
+                return [np.array(scores, dtype=np.float64)]
+
+        chunks = [
+            {"content": "apple orchard fruit", "score": 0.9},
+            {"content": "zebra!", "score": 0.1},
+        ]
+        # len("zebra!") == 6 triggers the high logit in the fake session.
+        reranker = OnnxCrossEncoderReranker(
+            "BAAI/bge-reranker-base",
+            revision="2cfc18c9415c912f9d8155881c133215df768a70",
+            session_factory=lambda _name, revision=None: FakeSession(),
+            tokenizer_factory=lambda _name, revision=None: FakeTokenizer(),
+        )
+
+        ranked = reranker.rerank("animals?", chunks)
+
+        self.assertEqual(ranked[0]["content"], "zebra!")
+        self.assertGreater(ranked[0]["score"], 0.8)
+        self.assertLess(ranked[1]["score"], 0.3)
+
     def test_cross_encoder_profile_requires_allowlisted_model(self):
         base = {
             "name": "client-test",
@@ -301,13 +353,11 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
 
         provider = build_embedding_provider(profile)
 
+        self.assertEqual(type(provider).__name__, "OnnxEmbeddingProvider")
         self.assertEqual(provider.model_name, "BAAI/bge-m3")
         self.assertTrue(provider.normalize)
         self.assertEqual(provider.query_prefix, "")
-        self.assertEqual(
-            provider._lazy._kwargs["model_kwargs"]["revision"],
-            "5617a9f61b028005a4858fdac845db406aefb181",
-        )
+        self.assertEqual(provider.revision, "5617a9f61b028005a4858fdac845db406aefb181")
         self.assertFalse(provider.is_loaded)
 
     def test_pinecone_store_has_no_keyword_leg(self):

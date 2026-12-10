@@ -53,18 +53,12 @@ CMD ["streamlit", "run", "src/agentic_rag_platform/ui.py", "--server.address=0.0
 
 FROM base AS api
 
-# Torch in its own layer so a transient requirements/network failure does
-# not force a re-download of the large CPU wheel on retry. The pip cache
-# mount persists downloaded wheels across failed builds (unlike
-# --no-cache-dir), which matters on slow/flaky networks.
+# No torch: shipped embedding/reranker paths run on ONNX (see
+# requirements-api.txt). The pip cache mount persists downloaded wheels
+# across failed builds (unlike --no-cache-dir) on slow/flaky networks.
 RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --retries 5 --timeout 120 --upgrade pip \
-    && python -m pip install --retries 5 --timeout 120 \
-        --index-url https://download.pytorch.org/whl/cpu \
-        "torch==2.15.0+cpu"
-
-RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install --retries 5 --timeout 120 -r requirements-api.txt
+    && python -m pip install --retries 5 --timeout 120 -r requirements-api.txt
 
 COPY pyproject.toml README.md requirements.txt ./
 COPY config ./config
