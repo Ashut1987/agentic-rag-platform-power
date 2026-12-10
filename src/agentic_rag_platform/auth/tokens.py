@@ -24,6 +24,12 @@ def _b64decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(segment + padding)
 
 
+def _hmac_sha256(key: bytes, message: bytes) -> bytes:
+    # HMAC-SHA256 is the JWT HS256 standard, not password hashing.
+    # codeql[py/weak-sensitive-data-hashing]
+    return hmac.new(key, message, hashlib.sha256).digest()
+
+
 def create_access_token(user_id: str, secret: str, *, expires_minutes: int = 30) -> str:
     header = {"alg": "HS256", "typ": "JWT"}
     now = int(time.time())
@@ -34,10 +40,7 @@ def create_access_token(user_id: str, secret: str, *, expires_minutes: int = 30)
             _b64encode(json.dumps(payload, separators=(",", ":")).encode()),
         ]
     )
-    # codeql[py/weak-sensitive-data-hashing] HMAC-SHA256 is the JWT HS256 standard.
-    signature = hmac.new(
-        secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256
-    ).digest()
+    signature = _hmac_sha256(secret.encode("utf-8"), signing_input.encode("ascii"))
     return f"{signing_input}.{_b64encode(signature)}"
 
 
@@ -46,12 +49,7 @@ def verify_access_token(token: str, secret: str) -> Dict[str, Any]:
     try:
         header_segment, payload_segment, signature_segment = token.split(".")
         signing_input = f"{header_segment}.{payload_segment}"
-        # HMAC-SHA256 is the JWT HS256 standard, not password hashing.
-        expected = hmac.new(
-            secret.encode("utf-8"),
-            signing_input.encode("ascii"),
-            hashlib.sha256,  # codeql[py/weak-sensitive-data-hashing]
-        ).digest()
+        expected = _hmac_sha256(secret.encode("utf-8"), signing_input.encode("ascii"))
         provided = _b64decode(signature_segment)
         if not hmac.compare_digest(expected, provided):
             raise ValueError("Invalid token.")

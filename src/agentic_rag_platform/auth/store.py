@@ -94,7 +94,8 @@ def _now_iso() -> str:
 def hash_token(raw_token: str) -> str:
     # SHA-256 is appropriate here: inputs are high-entropy random tokens
     # (API keys/refresh tokens), not passwords.
-    return hashlib.sha256(raw_token.encode()).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+    # codeql[py/weak-sensitive-data-hashing]
+    return hashlib.sha256(raw_token.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
