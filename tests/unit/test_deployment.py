@@ -27,7 +27,7 @@ class EffectiveEnvTests(unittest.TestCase):
                 "VECTOR_STORE": "pinecone",
                 "RATE_LIMIT_PER_MINUTE": "0",
                 "RATE_LIMIT_STORE": "memory",
-                "LOCAL_MODEL_API_KEY": "pilot-key",
+                "LOCAL_MODEL_API_KEY": "pilot-key",  # pragma: allowlist secret
             }
         )
         self.assertEqual(effective["DEPLOYMENT_PROFILE"], "accelerator")
@@ -38,17 +38,19 @@ class EffectiveEnvTests(unittest.TestCase):
 
     def test_refuses_default_model_key(self):
         with self.assertRaises(deployment.DeploymentError):
-            deployment.build_effective_env({"LOCAL_MODEL_API_KEY": "local-token-bypass"})
+            deployment.build_effective_env(
+                {"LOCAL_MODEL_API_KEY": "local-token-bypass"}  # pragma: allowlist secret
+            )  # pragma: allowlist secret
 
     def test_validate_env_refuses_default_postgres_password(self):
         effective, _ = deployment.build_effective_env(
             {
                 "AUTH_MODE": "local",
                 "AUTH_JWT_SECRET": "x" * 32,
-                "POSTGRES_PASSWORD": "dev-only-change-me",
-                "POSTGRES_OWNER_DSN": "postgresql://rag_owner:pw@postgres:5432/db",
-                "POSTGRES_DSN": "postgresql://rag_app:pw@postgres:5432/db",
-                "LOCAL_MODEL_API_KEY": "pilot-key",
+                "POSTGRES_PASSWORD": "dev-only-change-me",  # pragma: allowlist secret
+                "POSTGRES_OWNER_DSN": "postgresql://rag_owner:pw@postgres:5432/db",  # pragma: allowlist secret
+                "POSTGRES_DSN": "postgresql://rag_app:pw@postgres:5432/db",  # pragma: allowlist secret
+                "LOCAL_MODEL_API_KEY": "pilot-key",  # pragma: allowlist secret
             }
         )
         with self.assertRaises(deployment.DeploymentError):
@@ -103,9 +105,9 @@ class SmokeClientTests(unittest.TestCase):
         with patch.object(deployment, "_http_json", side_effect=responses) as http:
             result = deployment.run_smoke(
                 acme_email="owner@acme.test",
-                acme_password="acme-pw",
+                acme_password="acme-pw",  # pragma: allowlist secret
                 globex_email="owner@globex.test",
-                globex_password="globex-pw",
+                globex_password="globex-pw",  # pragma: allowlist secret
             )
         self.assertEqual(result["job_id"], "job-1")
         self.assertEqual(http.call_count, len(responses))

@@ -67,6 +67,9 @@ on the repository root being on `sys.path`.
 | `storage/request_metrics.py` | Tenant-scoped request/job telemetry and dashboard aggregates (incl. token totals) |
 | `storage/active_namespace.py` | Active-corpus manifest adapter (demo profile) |
 | `storage/prune.py` | Stale staging-namespace cleanup |
+| `deployment.py` | Shared deployment core: env forcing/validation, Compose orchestration, seeding, smoke client, CI golden path (used by ps1/sh wrappers, onboard CLI, CI) |
+| `onboarding.py` | `agentic-rag-onboard` CLI: staged onboarding with approval gate, resumable ledger, redacted evidence pack |
+| `stakeholder.py` | StakeProfile contract, built-in presets, env generation, settings resolver |
 
 The workflow registry is intentionally bounded in code. Adding a task
 means defining its typed contract, implementing and registering its
@@ -89,6 +92,11 @@ autonomous agent.
 | `tests/unit/test_evaluation.py` | Golden-set evaluation metrics |
 | `tests/unit/test_request_metrics.py` | Telemetry recording, dashboard aggregates, token totals |
 | `tests/unit/test_tracing.py` | Span attributes and LLM usage accounting |
+| `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
+| `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
+| `tests/unit/test_stakeholder.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
+| `tests/unit/test_onboarding.py` | Onboard approval gate, ledger resume, evidence-pack redaction |
+| `tests/unit/test_prompt_injection_fixtures.py` | Prompt-injection plumbing regression fixtures (labelled not resistance proof) |
 | `tests/unit/test_prune.py` | Namespace prune safety rules |
 | `tests/integration/test_pgvector_live.py` | Live pgvector round-trip; runs only when `TEST_PGVECTOR_DSN` is set |
 | `tests/fixtures/golden-set.json` | Reviewable question/expected-source set for offline evaluation |
@@ -109,10 +117,13 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `scripts/start-accelerator.ps1` | Accelerator golden-path first boot: forces `DEPLOYMENT_PROFILE=accelerator` + pgvector, defaults rate limiting on, refuses the default Postgres password, seeds the tenant, ingests as owner, applies grants/RLS, starts the stack |
 | `scripts/smoke-accelerator.ps1` | End-to-end accelerator smoke: login → tenant query → async job via worker → tenant telemetry → cross-tenant negatives |
 | `scripts/load_test.py` | Local load-check helper |
+| `scripts/fake_model_server.py` | Deterministic fake OpenAI-compatible model fixture for CI/smoke (no host llama-server) |
+| `scripts/start-accelerator.sh`, `scripts/smoke-accelerator.sh` | Bash wrappers over the shared Python deployment core |
 | `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, topologies |
 | `docs/architecture/repository-guide.md` | This file and codebase map |
 | `docs/architecture/chunking-embedding-retrieval-strategy.md` | Chunking/embedding/retrieval strategy decisions |
 | `docs/architecture/pilot-hardening-plan.md` | Milestone 5 gates G1–G4, claims register, pilot metrics |
+| `docs/architecture/milestone-6-plan.md` | Milestone 6 delivered scope (#7→#6→#5a→#3→#5b→#1→#2→#4), claims updates, carried limits |
 | `docs/architecture/remediation-goals.md` | Measurable goals and acceptance criteria per milestone |
 | `docs/architecture/branching-strategy.md` | Branch, pull-request, protection, and release flow |
 | `docs/adr/0001-src-layout-and-release.md` | Package layout and release-boundary decision |

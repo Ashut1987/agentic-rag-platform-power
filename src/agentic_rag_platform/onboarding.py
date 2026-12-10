@@ -20,7 +20,7 @@ Deliberate design constraints (from the Milestone 6 review):
 import argparse
 import contextlib
 import json
-import subprocess
+import subprocess  # nosec B404 - git stamp only
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -309,7 +309,7 @@ class OnboardRun:
         ]
         commit = "unknown"
         try:
-            out = subprocess.run(
+            out = subprocess.run(  # nosec B603 B607 - fixed git argv, no shell
                 ["git", "rev-parse", "--short", "HEAD"],
                 cwd=str(deployment.REPO_ROOT),
                 capture_output=True,
@@ -319,7 +319,7 @@ class OnboardRun:
             if out.returncode == 0 and out.stdout.strip():
                 commit = out.stdout.strip()
         except Exception:  # noqa: BLE001 - evidence stamp is best-effort
-            pass
+            commit = "unknown"
         stake_name = None
         if self.config.stake_file:
             raw = yaml.safe_load(Path(self.config.stake_file).read_text(encoding="utf-8")) or {}

@@ -78,7 +78,7 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
         "vector_store": "pgvector",
         "rate_limit_per_minute": 120,
         "rate_limit_store": "postgres",
-        "tenant_daily_token_cap": 0,
+        "tenant_daily_token_cap": 0,  # nosec B105
         "job_payload_retention_days": 7,
         "oidc_require_email_verified": False,
     },
@@ -88,7 +88,7 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
         "vector_store": "pgvector",
         "rate_limit_per_minute": 120,
         "rate_limit_store": "postgres",
-        "tenant_daily_token_cap": 1000000,
+        "tenant_daily_token_cap": 1000000,  # nosec B105
         "job_payload_retention_days": 30,
         "oidc_require_email_verified": True,
     },
@@ -100,7 +100,7 @@ _ENV_NAMES = {
     "vector_store": "VECTOR_STORE",
     "rate_limit_per_minute": "RATE_LIMIT_PER_MINUTE",
     "rate_limit_store": "RATE_LIMIT_STORE",
-    "tenant_daily_token_cap": "TENANT_DAILY_TOKEN_CAP",
+    "tenant_daily_token_cap": "TENANT_DAILY_TOKEN_CAP",  # nosec B105
     "job_payload_retention_days": "JOB_PAYLOAD_RETENTION_DAYS",
     "oidc_require_email_verified": "OIDC_REQUIRE_EMAIL_VERIFIED",
     "retrieval_profile": "RETRIEVAL_PROFILE",
@@ -149,7 +149,7 @@ def apply_stake_profile(settings: PlatformSettings, stake: StakeProfile) -> Plat
         "vector_store": "vector_store_backend",
         "rate_limit_per_minute": "rate_limit_requests_per_minute",
         "rate_limit_store": "rate_limit_store",
-        "tenant_daily_token_cap": "tenant_daily_token_cap",
+        "tenant_daily_token_cap": "tenant_daily_token_cap",  # nosec B105
         "job_payload_retention_days": "job_payload_retention_days",
         "oidc_require_email_verified": "oidc_require_email_verified",
         "retrieval_profile": "retrieval_profile",

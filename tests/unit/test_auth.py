@@ -228,7 +228,7 @@ class SettingsAndDependencyTests(unittest.TestCase):
             auth_jwt_secret="x" * 32,
             rate_limit_requests_per_minute=120,
             rate_limit_store="sqlite",
-            local_model_api_key="explicit-pilot-key",
+            local_model_api_key="explicit-pilot-key",  # pragma: allowlist secret
         )
         self.assertEqual(settings.deployment_profile, "accelerator")
 

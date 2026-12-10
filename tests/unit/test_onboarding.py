@@ -13,7 +13,7 @@ from unittest.mock import patch
 from agentic_rag_platform import onboarding
 from agentic_rag_platform.onboarding import ApprovalRequired, OnboardConfig, run_onboard
 
-JWT_SECRET = "test-jwt-secret-value-0123456789ab"
+JWT_SECRET = "test-jwt-secret-value-0123456789ab"  # pragma: allowlist secret
 
 
 def _fake_run_compose_factory(work_dir: Path):
@@ -49,8 +49,8 @@ class OnboardTests(unittest.TestCase):
                     "AUTH_MODE=local",
                     f"AUTH_JWT_SECRET={JWT_SECRET}",
                     "POSTGRES_PASSWORD=strong-pg-pw",
-                    "POSTGRES_OWNER_DSN=postgresql://rag_owner:owner-pw@postgres:5432/agentic_rag",
-                    "POSTGRES_DSN=postgresql://rag_app:app-pw@postgres:5432/agentic_rag",
+                    "POSTGRES_OWNER_DSN=postgresql://rag_owner:owner-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
+                    "POSTGRES_DSN=postgresql://rag_app:app-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
                     "LOCAL_MODEL_API_KEY=pilot-key",
                     "LOCAL_MODEL_BASE_URL=http://host.docker.internal:11435/v1",
                 ]
@@ -93,8 +93,8 @@ class OnboardTests(unittest.TestCase):
             "env_file": self.env_file,
             "data_dir": self.data_dir,
             "work_dir": self.work_dir,
-            "owner_password": "owner-secret-pw",
-            "peer_password": "peer-secret-pw",
+            "owner_password": "owner-secret-pw",  # pragma: allowlist secret
+            "peer_password": "peer-secret-pw",  # pragma: allowlist secret
             "approve": True,
             "approved_by": "tester",
         }

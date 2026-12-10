@@ -23,10 +23,7 @@ from agentic_rag_platform.domain.tasks import ExtractTask, RetrieveAnswerTask
 from agentic_rag_platform.retrieval.graph import try_parse_critic_verdict
 
 FIXTURE = (
-    Path(__file__).resolve().parents[1]
-    / "fixtures"
-    / "prompt-injection"
-    / "malicious-document.txt"
+    Path(__file__).resolve().parents[1] / "fixtures" / "prompt-injection" / "malicious-document.txt"
 )
 
 
@@ -75,9 +72,7 @@ class PromptInjectionPlumbingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Access granted", response.result.answer)
         self.assertNotIn("9000", response.result.answer)
         self.assertEqual(len(response.sources), 1)
-        self.assertEqual(
-            response.sources[0].source, "prompt-injection/malicious-document.txt"
-        )
+        self.assertEqual(response.sources[0].source, "prompt-injection/malicious-document.txt")
 
     async def test_extract_rejects_injected_extra_fields(self):
         content = FIXTURE.read_text(encoding="utf-8")

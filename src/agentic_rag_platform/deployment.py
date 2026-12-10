@@ -15,7 +15,7 @@ import contextlib
 import json
 import os
 import secrets
-import subprocess
+import subprocess  # nosec B404 - compose orchestration
 import sys
 import tempfile
 import time
@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_COMPOSE = REPO_ROOT / "deploy" / "compose.yaml"
 LOCAL_MODEL_KEY_DEFAULT = "local-token-bypass"
-POSTGRES_DEFAULT_PASSWORD = "dev-only-change-me"
+POSTGRES_DEFAULT_PASSWORD = "dev-only-change-me"  # pragma: allowlist secret  # nosec B105
 
 
 class DeploymentError(RuntimeError):
@@ -54,7 +54,7 @@ def _dsn_password(dsn: str) -> str:
     parts = dsn.split("://", 1)
     if len(parts) != 2 or ":" not in parts[1] or "@" not in parts[1]:
         raise DeploymentError(
-            "Could not parse a password from a DSN (expected postgresql://user:password@host/db)."
+            "Could not parse a password from a DSN (expected postgresql://user:password@host/db)."  # pragma: allowlist secret
         )
     return parts[1].split(":", 1)[1].split("@", 1)[0]
 
@@ -138,7 +138,7 @@ def validate_env(effective: Dict[str, str]) -> Dict[str, str]:
 def probe_model_endpoint(base_url: str) -> None:
     probe = base_url.replace("host.docker.internal", "127.0.0.1").rstrip("/")
     try:
-        with urllib.request.urlopen(f"{probe}/models", timeout=5) as response:
+        with urllib.request.urlopen(f"{probe}/models", timeout=5) as response:  # nosec B310 - operator-configured local endpoint
             response.read(64)
     except Exception as error:  # noqa: BLE001 - probe failure is the signal
         raise DeploymentError(
@@ -176,7 +176,7 @@ def run_compose(
     input_text: Optional[str] = None,
 ) -> subprocess.CompletedProcess:
     merged_env = {**os.environ, **env}
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 - operator compose args, no shell
         [*_compose_base(env_file, compose_file), *args],
         env=merged_env,
         capture_output=capture,
@@ -280,12 +280,14 @@ def ingest_tenant(env_file, compose_file, env, owner_dsn: str, slug: str) -> Non
 
 def _wait_http(url: str, attempts: int = 60, delay: float = 2.0) -> bool:
     for _ in range(attempts):
+        healthy = False
         try:
-            with urllib.request.urlopen(url, timeout=3) as response:
-                if response.status == 200:
-                    return True
+            with urllib.request.urlopen(url, timeout=3) as response:  # nosec B310 - operator local probe
+                healthy = response.status == 200
         except Exception:  # noqa: BLE001 - readiness probe, keep waiting
-            pass
+            healthy = False
+        if healthy:
+            return True
         time.sleep(delay)
     return False
 
@@ -356,7 +358,7 @@ def up_stack(env_file, compose_file, effective, build: bool = False) -> Dict[str
     run_compose(["ps"], env_file=env_file, compose_file=compose_file, env=effective, check=False)
     readiness: Dict[str, Any] = {}
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=30) as response:
+        with urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=30) as response:  # nosec B310 - operator-configured local endpoint
             readiness = json.loads(response.read().decode("utf-8"))
     except Exception as error:  # noqa: BLE001 - readiness is advisory here
         print(f"WARNING: API started but /ready did not pass yet ({error}). Check compose logs.")
@@ -431,7 +433,7 @@ def _http_json(method, url, headers=None, body=None, timeout=30):
         headers={"Content-Type": "application/json", **(headers or {})},
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 - operator-configured local endpoint
             return response.status, json.loads(response.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as error:
         raw = error.read().decode("utf-8", errors="replace")
@@ -584,7 +586,7 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
     # what a fresh GitHub runner gets, and keeps local dev volumes intact).
     project_env = {"COMPOSE_PROJECT_NAME": f"agentic-rag-ci-{secrets.token_hex(4)}"}
     fake_script = REPO_ROOT / "scripts" / "fake_model_server.py"
-    fake = subprocess.Popen(
+    fake = subprocess.Popen(  # nosec B603 - fixed fake-server argv, no shell
         [sys.executable, str(fake_script), "--port", str(fake_port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

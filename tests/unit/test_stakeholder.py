@@ -53,8 +53,8 @@ class StakeProfileTests(unittest.TestCase):
         base = PlatformSettings(
             auth_mode="local",
             auth_jwt_secret="x" * 32,
-            local_model_api_key="explicit-key",
-            postgres_dsn="postgresql://rag_app:pw@postgres:5432/agentic_rag",
+            local_model_api_key="explicit-key",  # pragma: allowlist secret
+            postgres_dsn="postgresql://rag_app:pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
         )
         resolved = apply_stake_profile(
             base, StakeProfile.model_validate({"preset": "private-pilot"})
@@ -73,7 +73,8 @@ class StakeProfileTests(unittest.TestCase):
     def test_deployment_env_precedence_explicit_env_beats_stake(self):
         stake_env = {"AUTH_MODE": "oidc", "RATE_LIMIT_PER_MINUTE": "300"}
         effective, _ = deployment.build_effective_env(
-            {"AUTH_MODE": "local", "LOCAL_MODEL_API_KEY": "pilot-key"}, stake_env
+            {"AUTH_MODE": "local", "LOCAL_MODEL_API_KEY": "pilot-key"},  # pragma: allowlist secret
+            stake_env,
         )
         self.assertEqual(effective["AUTH_MODE"], "local")  # explicit env wins
         self.assertEqual(effective["RATE_LIMIT_PER_MINUTE"], "300")  # stake beats generated default
