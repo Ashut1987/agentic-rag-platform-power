@@ -216,6 +216,34 @@ class JobWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dashboard["summary"]["total_tokens_out"], 5)
         self.assertEqual(dashboard["summary"]["avg_tokens_per_request"], 15.0)
 
+    async def test_worker_blocks_job_when_tenant_token_cap_exceeded(self):
+        from agentic_rag_platform.storage.request_metrics import record_request
+
+        registry = FakeRegistry(["ok"])
+        job, _ = self.store.enqueue(
+            task_type="retrieve_answer", payload=dict(PAYLOAD), tenant_id="t1"
+        )
+        worker = self._worker(registry)
+        worker.token_cap = 10
+        record_request(
+            "prior-usage",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            1.0,
+            path=self.telemetry_path,
+            tenant_id="t1",
+            tokens_in=20,
+            tokens_out=5,
+        )
+
+        await worker.run_once()
+
+        self.assertEqual(registry.calls, [])
+        record = self.store.get(job.id)
+        self.assertEqual(record.status, "failed")
+        self.assertIn("token budget", (record.error or "").lower())
+
     async def test_worker_retries_transient_failure_then_succeeds(self):
         registry = FakeRegistry(["boom", "ok"])
         job, _ = self.store.enqueue(

@@ -1,0 +1,76 @@
+{
+  "questions": [
+    {
+      "id": "lr-carryforward-lapse",
+      "question": "By when must carried-forward leave be used and what happens after that date?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus; clause-level questions target the demo policy corpus."
+    },
+    {
+      "id": "lr-medical-emergency-leave",
+      "question": "What must an employee do to request leave in a medical emergency?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-remote-exception-approval",
+      "question": "Who must approve a fully remote role as an exception?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-probation-notice-exception",
+      "question": "When does the default 15-day probation notice period not apply?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-learning-benefit-docs",
+      "question": "What documents must be submitted within 30 days to use the learning benefit?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-suspicious-login-alerts",
+      "question": "What must employees do when they receive a suspicious login alert?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-personal-device-access",
+      "question": "How may personal devices access company email and chat?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-preserve-incident-evidence",
+      "question": "What must employees preserve after a security incident instead of deleting?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-restricted-data-storage",
+      "question": "Where may restricted data such as source code be stored?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-customer-data-retention",
+      "question": "How long is customer data retained and what happens at contract end?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-access-review-cycle",
+      "question": "How often are access reviews conducted and when are unused accounts disabled?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    },
+    {
+      "id": "lr-travel-limit-exception",
+      "question": "Who can pre-approve a higher travel reimbursement limit?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative legal/regulatory corpus."
+    }
+  ]
+}

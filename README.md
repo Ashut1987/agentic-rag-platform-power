@@ -241,6 +241,19 @@ cannot read job results; cancellation requires `jobs:cancel`. API keys
 carry their own explicit scope sets. The worker executes jobs with only
 the scopes persisted on the job row at enqueue time — never a wildcard.
 
+**Stake profiles (Milestone 6 #1)** let a client engagement declare its
+deployment posture once instead of scattering env edits: built-in presets
+`private-pilot` (local auth, accelerator topology, soft cap off) and
+`regulated-enterprise` (OIDC with verified-email linking forced, 30-day
+job retention, finite daily token cap), plus optional per-file overrides
+(`config/stake-profile.example.yaml`, no secrets). Pass it with
+`scripts/start-accelerator.ps1 -StakeFile <file>` or
+`agentic-rag-onboard --stake-file <file>`. Precedence: platform hard
+constraints > stake profile > retrieval-profile selection > generated
+defaults; explicit env-file values override stake-generated ones. A stake
+profile governs deployment dials only — retrieval dials stay owned by the
+versioned, evaluation-locked retrieval profile.
+
 ## Durable async jobs (Milestone 4d)
 
 Tasks can run asynchronously through a DB-backed queue: submit with
@@ -277,9 +290,14 @@ Shipped in this repository today:
   backoff retries, per-tenant idempotency, cooperative cancellation,
   persisted submitter scopes, and terminal-payload purge.
 - **Deployment** — demo and accelerator Compose profiles (see below),
-  first-boot scripts, a codified accelerator smoke test, split
-  torch-free `api` / `ui` Docker images (ONNX embedding/reranker
-  defaults), opt-in OpenTelemetry tracing, and token-usage spans.
+  first-boot scripts (PowerShell and bash wrappers over one shared
+  Python deployment core), a codified accelerator smoke test, an
+  operator-run `agentic-rag-onboard` CLI (seed → fingerprint →
+  approval → ingest → evaluate → smoke → evidence pack), stake
+  presets (`StakeProfile`), an automated CI golden path against a
+  fake-model fixture, split torch-free `api` / `ui` Docker images
+  (ONNX embedding/reranker defaults), opt-in OpenTelemetry tracing,
+  and token-usage spans with tokens-by-task dashboards.
 
 ### Supported topologies
 
@@ -301,8 +319,12 @@ Shipped in this repository today:
 - **No response cache:** exact-match/semantic response caching is
   parked by ADR 0002 until repeat rates are measured on real workloads
   (the repeat-query telemetry to measure them ships today).
-- **No currency budgets:** LLM token usage is measured per tenant/task
-  in telemetry, but per-tenant budget enforcement does not ship.
+- **Soft token budgets only:** `TENANT_DAILY_TOKEN_CAP` enforces a
+  per-tenant daily cap on *reported* tokens (checked at submit and at
+  worker execution, UTC day). Where an endpoint reports no usage, the
+  cap cannot see that spend — unmeasured rows are surfaced in telemetry
+  but never blocked on, so the cap is a budget guardrail, not a hard
+  pre-spend guarantee.
 - **Catalog constraints:** embedding/reranker choices come from a
   pinned allowlist; the `bge-reranker-v2-m3` sentence-transformers
   reranker is a local-only path absent from the slim Docker image.

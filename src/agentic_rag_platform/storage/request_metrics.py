@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional, Tuple
 
 from ..config import load_settings
 
@@ -165,6 +165,80 @@ def record_rating(
         return cursor.rowcount == 1
 
 
+def token_usage_today(
+    tenant_id: Optional[str],
+    path: Optional[Path] = None,
+    *,
+    day: Optional[str] = None,
+) -> Dict[str, object]:
+    """Reported token usage for one tenant on one UTC day (Milestone 6 #5b).
+
+    `known_tokens` sums only rows where the endpoint reported usage;
+    `unmeasured_requests` counts rows with no reported usage at all.
+    Unmeasured rows are surfaced explicitly — they are never silently
+    presented as measured zeros in the aggregates above either.
+    """
+    day_str = day or datetime.now(timezone.utc).date().isoformat()
+    if not tenant_id:
+        return {
+            "day": day_str,
+            "known_tokens": 0,
+            "unmeasured_requests": 0,
+            "requests": 0,
+        }
+    with closing(_connect(path)) as connection:
+        _ensure_columns(connection)
+        row = connection.execute(
+            """
+            SELECT COUNT(*) AS requests,
+                   COALESCE(SUM(CASE
+                        WHEN tokens_in IS NOT NULL OR tokens_out IS NOT NULL
+                        THEN COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)
+                        ELSE 0 END), 0) AS known_tokens,
+                   COALESCE(SUM(tokens_in IS NULL AND tokens_out IS NULL), 0) AS unmeasured
+            FROM request_metrics
+            WHERE tenant_id = ? AND substr(occurred_at, 1, 10) = ?
+            """,
+            (tenant_id, day_str),
+        ).fetchone()
+    return {
+        "day": day_str,
+        "known_tokens": int(row["known_tokens"]),
+        "unmeasured_requests": int(row["unmeasured"]),
+        "requests": int(row["requests"]),
+    }
+
+
+def evaluate_token_budget(
+    known_tokens: int, unmeasured_requests: int, cap: int
+) -> Tuple[bool, str]:
+    """Soft-cap decision: block only on *reported* usage reaching the cap.
+
+    Unmeasured usage cannot block (the endpoint gave us nothing to
+    count), but it is reported in the reason so operators can see the
+    cap is operating partially blind on that deployment.
+    """
+    if cap <= 0:
+        return True, "disabled"
+    if known_tokens >= cap:
+        return False, "exceeded"
+    if unmeasured_requests:
+        return True, "unmeasured_present"
+    return True, "within_cap"
+
+
+def check_tenant_token_budget(
+    tenant_id: Optional[str],
+    cap: int,
+    path: Optional[Path] = None,
+) -> Dict[str, object]:
+    usage = token_usage_today(tenant_id, path)
+    allowed, reason = evaluate_token_budget(
+        int(usage["known_tokens"]), int(usage["unmeasured_requests"]), cap
+    )
+    return {**usage, "cap": cap, "allowed": allowed, "reason": reason}
+
+
 def read_dashboard_metrics(
     days: int = 7,
     limit: int = 100,
@@ -226,6 +300,22 @@ def read_dashboard_metrics(
             WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             GROUP BY substr(occurred_at, 1, 10)
             ORDER BY date
+            """,
+            (cutoff, tenant_id, tenant_id),
+        ).fetchall()
+        by_task_rows = connection.execute(
+            """
+            SELECT COALESCE(task_type, 'unclassified') AS task_type,
+                   COUNT(*) AS requests,
+                   COALESCE(SUM(status_code >= 400), 0) AS errors,
+                   COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                   COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                   COALESCE(SUM(tokens_in IS NULL AND tokens_out IS NULL), 0) AS unmeasured,
+                   AVG(latency_ms) AS avg_latency
+            FROM request_metrics
+            WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
+            GROUP BY COALESCE(task_type, 'unclassified')
+            ORDER BY requests DESC
             """,
             (cutoff, tenant_id, tenant_id),
         ).fetchall()
@@ -306,5 +396,20 @@ def read_dashboard_metrics(
     return {
         "summary": summary,
         "daily": [dict(row) for row in daily_rows],
+        "by_task_type": [
+            {
+                "task_type": row["task_type"],
+                "requests": row["requests"],
+                "errors": row["errors"],
+                "tokens_in": row["tokens_in"],
+                "tokens_out": row["tokens_out"],
+                "total_tokens": row["tokens_in"] + row["tokens_out"],
+                "unmeasured_requests": row["unmeasured"],
+                "avg_latency_ms": round(row["avg_latency"], 1)
+                if row["avg_latency"] is not None
+                else 0.0,
+            }
+            for row in by_task_rows
+        ],
         "recent_requests": recent_requests,
     }

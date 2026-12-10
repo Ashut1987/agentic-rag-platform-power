@@ -72,6 +72,10 @@ Extraction validates model output against a strict schema.
 Residual risk: a critic is a model behaviour control, not a proof;
 answers are only as trustworthy as the corpus and the critic sample
 reviewed for a pilot. Client golden sets include adversarial cases.
+Shipped prompt-injection fixtures are *plumbing* regression tests
+(whole-response critic parsing, citation-as-data, schema-checked
+extraction) with scripted fake models — they are never evidence of
+resistance to a real model following embedded instructions.
 
 ### Critic fail-open behaviour (explicit)
 
@@ -96,6 +100,12 @@ silent pass (which would misreport answer quality).
   be revoked; raw keys print once at creation.
 - OIDC verifies signatures against the IdP JWKS and links users
   just-in-time by subject; password login is disabled in pure OIDC mode.
+  Where an `email` claim would be trusted for linking/JIT provisioning,
+  `OIDC_REQUIRE_EMAIL_VERIFIED` (forced by the regulated stake preset)
+  additionally requires the IdP's `email_verified` assertion.
+- The accelerator profile rejects the empty/demo-default model-endpoint
+  key: `LOCAL_MODEL_API_KEY` must be explicitly set to a non-default
+  value, so a silent demo fallback cannot run in a pilot deployment.
 - Rate limiting: per-identity limits; the accelerator profile requires
   a non-zero limit with the shared Postgres limiter store and refuses
   to start otherwise. The limiter tolerates least-privilege roles via

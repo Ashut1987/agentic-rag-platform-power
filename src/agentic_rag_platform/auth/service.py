@@ -178,6 +178,16 @@ class AuthService:
         user = self.store.get_user_by_external("oidc", subject)
         if user is None:
             email = claims.get("email")
+            if (
+                email
+                and self.settings.oidc_require_email_verified
+                and claims.get("email_verified") not in (True, "true")
+            ):
+                # The email claim would be trusted for account linking or
+                # JIT provisioning; refuse unless the IdP verified it.
+                # Already-linked subjects (user found above) never reach
+                # this branch, so they are unaffected.
+                raise ValueError("OIDC email claim is not verified.")
             existing = self.store.get_user_by_email(str(email)) if email else None
             if existing is not None and existing.external_subject in (None, subject):
                 self.store.set_external_subject(existing.id, "oidc", subject)

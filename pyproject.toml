@@ -29,6 +29,7 @@ agentic-rag-prune-namespaces = "agentic_rag_platform.storage.prune:main"
 agentic-rag-profile-corpus = "agentic_rag_platform.profiling.selector:main"
 agentic-rag-auth = "agentic_rag_platform.auth.cli:main"
 agentic-rag-worker = "agentic_rag_platform.jobs.worker:main"
+agentic-rag-onboard = "agentic_rag_platform.onboarding:main"
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

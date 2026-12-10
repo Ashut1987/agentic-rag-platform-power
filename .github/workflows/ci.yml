@@ -57,3 +57,4 @@ jobs:
         run: |
           docker compose -f deploy/compose.yaml config --quiet
           docker buildx build --check -f Dockerfile .
+

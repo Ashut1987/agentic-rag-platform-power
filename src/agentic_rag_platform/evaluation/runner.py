@@ -10,6 +10,7 @@ improve on the golden set.
 CLI:
     agentic-rag-evaluate [--profile NAME] [--golden-file PATH]
                          [--output PATH] [--limit N]
+                         [--fail-under-recall THRESHOLD]
 """
 
 import argparse
@@ -17,6 +18,7 @@ import asyncio
 import json
 import math
 import statistics
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,6 +160,11 @@ def _build_runner(profile_name: Optional[str]) -> EvaluationRunner:
     return EvaluationRunner(service=service)
 
 
+def recall_below_threshold(report: dict, threshold: float) -> bool:
+    """True when measured Recall@k is strictly below the gate threshold."""
+    return float(report["metrics"]["recall_at_k"]) < threshold
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate retrieval quality on a golden set.")
     parser.add_argument("--golden-file", default="tests/fixtures/golden-set.json")
@@ -168,7 +175,16 @@ def main() -> None:
     parser.add_argument(
         "--limit", type=int, default=None, help="Only evaluate the first N questions"
     )
+    parser.add_argument(
+        "--fail-under-recall",
+        type=float,
+        default=None,
+        metavar="THRESHOLD",
+        help="Exit 1 when Recall@k is below THRESHOLD (0..1); for CI/nightly gates",
+    )
     args = parser.parse_args()
+    if args.fail_under_recall is not None and not 0.0 <= args.fail_under_recall <= 1.0:
+        parser.error("--fail-under-recall must be between 0 and 1")
 
     golden = GoldenSet.model_validate(
         json.loads(Path(args.golden_file).read_text(encoding="utf-8"))
@@ -188,6 +204,15 @@ def main() -> None:
     if args.output:
         Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"Wrote report to {args.output}")
+    if args.fail_under_recall is not None and recall_below_threshold(
+        report, args.fail_under_recall
+    ):
+        print(
+            f"Recall@k {report['metrics']['recall_at_k']} is below "
+            f"--fail-under-recall {args.fail_under_recall}.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

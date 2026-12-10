@@ -117,8 +117,12 @@ Async work runs through a DB-backed queue in the app DB:
 4. Job list/get require the `jobs:read` scope: readers (and tenant
    owners/admins) can inspect results; monitor and ingestor roles cannot.
 5. Execution records tenant-scoped telemetry (status, latency, task type,
-   retrieved/citation counts, critic outcome, LLM tokens). Terminal job
-   payloads/results are purged after the configured retention period.
+   retrieved/citation counts, critic outcome, LLM tokens by task).
+   Terminal job payloads/results are purged after the configured
+   retention period. When `TENANT_DAILY_TOKEN_CAP` is set, the submit
+   path and the worker re-check the tenant's reported usage for the UTC
+   day before spending more (soft budget: unmeasured usage is surfaced
+   in telemetry but never blocks alone).
 
 ## Supported topologies
 

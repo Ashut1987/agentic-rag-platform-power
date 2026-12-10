@@ -39,6 +39,116 @@
       "id": "reimbursement-timing",
       "question": "When are expense claims approved before the 25th of the month reimbursed?",
       "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "sick-leave-days",
+      "question": "How many sick leave days are employees given per year and is sick leave separate from annual leave?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "hybrid-remote-max",
+      "question": "How many days per week can hybrid employees work remotely at maximum?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "core-collaboration-hours",
+      "question": "What are the core collaboration hours on working days?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "salary-credit-day",
+      "question": "On which day of the month are salaries credited?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "travel-reimbursement-limit",
+      "question": "What is the daily travel reimbursement limit for metro travel including accommodation?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "probation-period-notice",
+      "question": "How long is the probation period and how much notice is required during probation?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "confirmation-review-month",
+      "question": "In which month of probation is the confirmation review conducted?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "learning-benefit-carryforward",
+      "question": "How much is the annual learning benefit and does an unused benefit carry forward?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "mfa-mandatory",
+      "question": "For which accounts is multi-factor authentication mandatory and what extra must administrators use?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "password-minimum-length",
+      "question": "How long must passwords be under the IT security policy?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "critical-patch-deadline",
+      "question": "Within how long must critical security patches be applied after notification?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "os-update-deadline",
+      "question": "Within how many days of release must operating system updates be installed?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "privileged-access-expiry",
+      "question": "How long does just-in-time privileged access last and whose approval is required?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "departing-access-revocation",
+      "question": "When do departing employees lose system access and when must revocation be raised?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "data-classification-levels",
+      "question": "What data classification levels does the IT security policy define?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "novadesk-42-highlights",
+      "question": "What were the highlights of NovaDesk Analytics version 4.2?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"]
+    },
+    {
+      "id": "saml-sso-version",
+      "question": "Which NovaDesk version introduced SAML single sign-on?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"]
+    },
+    {
+      "id": "upgrade-from-3x",
+      "question": "What must a workspace on version 3.x do before upgrading to 4.2?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"]
+    },
+    {
+      "id": "support-lifecycle-dates",
+      "question": "Until when are NovaDesk versions 4.2 and 4.1 supported?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"]
+    },
+    {
+      "id": "q3-gross-margin",
+      "question": "What was the gross margin in Q3 FY2027 and what drove the improvement?",
+      "expected_sources": ["sample-corpus/quarterly-business-review.txt"]
+    },
+    {
+      "id": "q3-customers-churn",
+      "question": "How many active customers were there in Q3 FY2027 and what was the logo churn?",
+      "expected_sources": ["sample-corpus/quarterly-business-review.txt"]
+    },
+    {
+      "id": "support-response-csat",
+      "question": "What was the average first response time for support tickets and the customer satisfaction score?",
+      "expected_sources": ["sample-corpus/quarterly-business-review.txt"]
     }
   ]
 }

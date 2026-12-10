@@ -217,6 +217,12 @@ def render_monitoring_dashboard() -> None:
     else:
         st.info("No requests were recorded in this period.")
 
+    st.subheader("Tokens by task type")
+    if data.get("by_task_type"):
+        st.dataframe(data["by_task_type"], use_container_width=True, hide_index=True)
+    else:
+        st.info("No task-type telemetry in this period.")
+
     st.subheader("Recent requests")
     if data["recent_requests"]:
         display_rows = []

@@ -1,0 +1,15 @@
+# StakeProfile example (Milestone 6 #1) — deployment posture, no secrets.
+# Copy to your own file and pass it via:
+#   start-accelerator.ps1 -StakeFile .\my-stake.yaml
+#   agentic-rag-onboard --stake-file .\my-stake.yaml
+# Precedence: platform hard constraints > this file > generated defaults.
+# Explicit env-file values still win over stake-generated values.
+
+preset: private-pilot
+
+# Optional per-engagement overrides (all optional):
+# auth_mode: oidc                 # private-pilot local | regulated oidc
+# rate_limit_per_minute: 300
+# tenant_daily_token_cap: 500000  # soft daily cap, reported tokens (0 = off)
+# job_payload_retention_days: 14
+# retrieval_profile: bootstrap-general   # selection only; dials stay in the profile registry

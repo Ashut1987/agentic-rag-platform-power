@@ -147,6 +147,45 @@ class OidcModeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             service.authenticate_password("person@acme.test", "unused-pw")
 
+    def test_oidc_unverified_email_rejected_only_when_required(self):
+        user = self.store.create_user("person@acme.test", hash_password("unused-pw"))
+        self.store.set_membership(user.id, self.tenant_record.id, "reader")
+
+        strict_settings = _settings(self._tmp.name, mode="oidc", oidc_require_email_verified=True)
+
+        class UnverifiedVerifier:
+            def verify(self, _token):
+                return {
+                    "sub": "oidc-sub-1",
+                    "email": "person@acme.test",
+                    "email_verified": False,
+                }
+
+        strict = AuthService(strict_settings, oidc_verifier=UnverifiedVerifier())
+        with self.assertRaises(ValueError):
+            strict.principal_from_bearer("any-token")
+        self.assertIsNone(self.store.get_user_by_external("oidc", "oidc-sub-1"))
+
+        class VerifiedVerifier:
+            def verify(self, _token):
+                return {
+                    "sub": "oidc-sub-1",
+                    "email": "person@acme.test",
+                    "email_verified": True,
+                }
+
+        verified = AuthService(strict_settings, oidc_verifier=VerifiedVerifier())
+        principal = verified.principal_from_bearer("any-token")
+        self.assertEqual(principal.tenant_slug, "acme")
+
+        # Already-linked subject: no email claim needed on later logins.
+        class LinkedVerifier:
+            def verify(self, _token):
+                return {"sub": "oidc-sub-1"}
+
+        linked = AuthService(strict_settings, oidc_verifier=LinkedVerifier())
+        self.assertEqual(linked.principal_from_bearer("any-token").tenant_slug, "acme")
+
     def test_oidc_jit_provisions_new_user(self):
         class FakeVerifier:
             def verify(self, _token):
@@ -174,14 +213,83 @@ class SettingsAndDependencyTests(unittest.TestCase):
                 rate_limit_requests_per_minute=0,
                 rate_limit_store="memory",
             )
+        # The demo-only default model key must be explicitly replaced.
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(
+                deployment_profile="accelerator",
+                auth_mode="local",
+                auth_jwt_secret="x" * 32,
+                rate_limit_requests_per_minute=120,
+                rate_limit_store="sqlite",
+            )
         settings = PlatformSettings(
             deployment_profile="accelerator",
             auth_mode="local",
             auth_jwt_secret="x" * 32,
             rate_limit_requests_per_minute=120,
             rate_limit_store="sqlite",
+            local_model_api_key="explicit-pilot-key",  # pragma: allowlist secret
         )
         self.assertEqual(settings.deployment_profile, "accelerator")
+
+    def test_token_budget_blocks_over_cap_tenant(self):
+        from agentic_rag_platform import api
+        from agentic_rag_platform.storage.request_metrics import (
+            initialize_metrics_store,
+            record_request,
+        )
+
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(tenant_daily_token_cap=-1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "metrics.sqlite3"
+            initialize_metrics_store(db)
+            record_request(
+                "usage-1",
+                "POST",
+                "/api/v1/query",
+                200,
+                1.0,
+                path=db,
+                tenant_id="t1",
+                tokens_in=20,
+                tokens_out=0,
+            )
+            record_request(
+                "unmeasured-1",
+                "POST",
+                "/api/v1/query",
+                200,
+                1.0,
+                path=db,
+                tenant_id="t2",
+            )
+            env = {"TENANT_DAILY_TOKEN_CAP": "10", "TELEMETRY_DB_FILE": str(db)}
+            principal = Principal(
+                user_id="u1",
+                email="a@b.test",
+                tenant_id="t1",
+                tenant_slug="acme",
+                roles=["owner"],
+                scopes={"*"},
+                auth_type="jwt",
+            )
+            with patch.dict("os.environ", env, clear=False):
+                with self.assertRaises(HTTPException) as caught:
+                    api._enforce_token_budget(principal)
+                self.assertEqual(caught.exception.status_code, 429)
+
+                unmeasured_only = Principal(
+                    user_id="u2",
+                    email="c@b.test",
+                    tenant_id="t2",
+                    tenant_slug="globex",
+                    roles=["owner"],
+                    scopes={"*"},
+                    auth_type="jwt",
+                )
+                api._enforce_token_budget(unmeasured_only)  # soft cap: must not raise
 
     def test_local_mode_requires_jwt_secret(self):
         with self.assertRaises(ConfigurationError):
