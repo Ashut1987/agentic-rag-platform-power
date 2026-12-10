@@ -46,9 +46,11 @@ def verify_access_token(token: str, secret: str) -> Dict[str, Any]:
     try:
         header_segment, payload_segment, signature_segment = token.split(".")
         signing_input = f"{header_segment}.{payload_segment}"
-        # codeql[py/weak-sensitive-data-hashing] HMAC-SHA256 is the JWT HS256 standard.
+        # HMAC-SHA256 is the JWT HS256 standard, not password hashing.
         expected = hmac.new(
-            secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256
+            secret.encode("utf-8"),
+            signing_input.encode("ascii"),
+            hashlib.sha256,  # codeql[py/weak-sensitive-data-hashing]
         ).digest()
         provided = _b64decode(signature_segment)
         if not hmac.compare_digest(expected, provided):
