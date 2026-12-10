@@ -45,6 +45,10 @@ def _ensure_columns(connection) -> None:
         connection.execute("ALTER TABLE request_metrics ADD COLUMN tenant_id TEXT")
     if columns and "query_hash" not in columns:
         connection.execute("ALTER TABLE request_metrics ADD COLUMN query_hash TEXT")
+    if columns and "tokens_in" not in columns:
+        connection.execute("ALTER TABLE request_metrics ADD COLUMN tokens_in INTEGER")
+    if columns and "tokens_out" not in columns:
+        connection.execute("ALTER TABLE request_metrics ADD COLUMN tokens_out INTEGER")
 
 
 def initialize_metrics_store(path: Optional[Path] = None) -> None:
@@ -66,6 +70,8 @@ def initialize_metrics_store(path: Optional[Path] = None) -> None:
                 task_type TEXT,
                 tenant_id TEXT,
                 query_hash TEXT,
+                tokens_in INTEGER,
+                tokens_out INTEGER,
                 rating TEXT CHECK (rating IS NULL OR rating IN ('up', 'down')),
                 CHECK (critic_passed IS NULL OR critic_passed IN (0, 1))
             )
@@ -97,6 +103,8 @@ def record_request(
     *,
     tenant_id: Optional[str] = None,
     query_hash: Optional[str] = None,
+    tokens_in: Optional[int] = None,
+    tokens_out: Optional[int] = None,
 ) -> None:
     if not math.isfinite(latency_ms) or latency_ms < 0:
         raise ValueError("Request latency must be a finite non-negative number.")
@@ -109,8 +117,8 @@ def record_request(
             INSERT INTO request_metrics (
                 request_id, occurred_at, method, route, status_code, latency_ms,
                 retrieved_chunks, citation_count, critic_passed, task_type, tenant_id,
-                query_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                query_hash, tokens_in, tokens_out
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 request_id,
@@ -125,6 +133,8 @@ def record_request(
                 task_type,
                 tenant_id,
                 query_hash,
+                tokens_in,
+                tokens_out,
             ),
         )
         connection.commit()
@@ -181,7 +191,9 @@ def read_dashboard_metrics(
                    AVG(retrieved_chunks) AS avg_retrieved,
                    AVG(citation_count) AS avg_citations,
                    COALESCE(SUM(rating = 'up'), 0) AS positive,
-                   COALESCE(SUM(rating = 'down'), 0) AS negative
+                   COALESCE(SUM(rating = 'down'), 0) AS negative,
+                   COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                   COALESCE(SUM(tokens_out), 0) AS tokens_out
             FROM request_metrics
             WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             """,
@@ -221,7 +233,7 @@ def read_dashboard_metrics(
             """
             SELECT request_id, occurred_at, method, route, status_code, latency_ms,
                    retrieved_chunks, citation_count, critic_passed, task_type, rating, tenant_id,
-                   query_hash
+                   query_hash, tokens_in, tokens_out
             FROM request_metrics
             WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             ORDER BY occurred_at DESC
@@ -263,6 +275,11 @@ def read_dashboard_metrics(
             if repeat_row["hashed"]
             else None
         ),
+        "total_tokens_in": agg["tokens_in"],
+        "total_tokens_out": agg["tokens_out"],
+        "avg_tokens_per_request": (
+            round((agg["tokens_in"] + agg["tokens_out"]) / agg["total"], 1) if agg["total"] else 0.0
+        ),
     }
 
     recent_requests = [
@@ -280,6 +297,8 @@ def read_dashboard_metrics(
             "rating": row["rating"],
             "tenant_id": row["tenant_id"],
             "query_hash": row["query_hash"],
+            "tokens_in": row["tokens_in"],
+            "tokens_out": row["tokens_out"],
         }
         for row in recent_rows
     ]

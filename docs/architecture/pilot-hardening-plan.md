@@ -1,6 +1,22 @@
 # Milestone 5 — Enterprise Pilot Hardening (P0 Remediation Plan)
 
 - Status: Proposed (created 2026-12-10, from external critic review)
+- Implementation update (2026-12-10): G1–G4 implemented on
+  `feature/pilot-hardening` — accelerator Compose profile + first-boot
+  script + codified smoke (`scripts/smoke-accelerator.ps1`, live-passed
+  incl. cross-tenant negatives), human RBAC scopes + fail-closed
+  accelerator profile, structured critic with bounded fallback retry,
+  and tenant FinOps token telemetry. Remaining: formal load/security
+  campaigns and multi-host gateway limiting.
+- Review-remediation update (2026-12-10): G2 documentation truth pass
+  complete (README scope/topologies/RBAC/known-limits, architecture
+  overview, repository guide, threat model rewritten against shipped
+  code); scope gates restored to AND semantics with job reads gated on
+  `jobs:read` only (monitor/ingestor denied); `retrieve_answer` now
+  surfaces the malformed-critic warning with `critic_passed=null`;
+  `start-accelerator.ps1` forces the accelerator topology, defaults
+  rate limiting on, refuses the default Postgres password, and seeds
+  the tenant before ingest. Feature freeze lifted with G2.
 - Baseline: `main` @ `6c74e61` (PR #17 + #18 merged; 151 unit tests green)
 - Target: **8.5/10 enterprise-grade POC** — a controlled, consultant-led,
   private pilot repeatable for a second client with evidence, not heroics.

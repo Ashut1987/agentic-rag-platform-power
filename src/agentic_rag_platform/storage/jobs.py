@@ -38,6 +38,7 @@ class JobRecord:
     max_attempts: int
     idempotency_key: Optional[str]
     cancel_requested: bool
+    scopes: List[str]
     created_at: str
     started_at: Optional[str]
     finished_at: Optional[str]
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     max_attempts INTEGER NOT NULL DEFAULT 3,
     idempotency_key TEXT,
     cancel_requested INTEGER NOT NULL DEFAULT 0,
+    scopes_json TEXT NOT NULL DEFAULT '[]',
     worker_id TEXT,
     lease_expires_at TEXT,
     next_attempt_at TEXT,
@@ -92,6 +94,11 @@ class JobStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(_SCHEMA)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+            if columns and "scopes_json" not in columns:
+                connection.execute(
+                    "ALTER TABLE jobs ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '[]'"
+                )
             connection.commit()
 
     @staticmethod
@@ -100,11 +107,12 @@ class JobStore:
         payload = json.loads(data.pop("payload_json"))
         result_json = data.pop("result_json")
         result = json.loads(result_json) if result_json else None
+        scopes_json = data.pop("scopes_json", "[]")
         data.pop("worker_id", None)
         data.pop("lease_expires_at", None)
         data.pop("next_attempt_at", None)
         data["cancel_requested"] = bool(data["cancel_requested"])
-        return JobRecord(payload=payload, result=result, **data)
+        return JobRecord(payload=payload, result=result, scopes=json.loads(scopes_json), **data)
 
     def enqueue(
         self,
@@ -117,6 +125,7 @@ class JobStore:
         email: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         max_attempts: int = 3,
+        scopes: Optional[List[str]] = None,
     ) -> tuple[JobRecord, bool]:
         job_id = uuid.uuid4().hex
         with self._connect() as conn:
@@ -132,8 +141,9 @@ class JobStore:
                         return self._from_row(existing), False
                 conn.execute(
                     "INSERT INTO jobs (id, tenant_id, tenant_slug, user_id, email, task_type,"
-                    " payload_json, status, attempts, max_attempts, idempotency_key, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?)",
+                    " payload_json, status, attempts, max_attempts, idempotency_key, created_at,"
+                    " scopes_json)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)",
                     (
                         job_id,
                         tenant_id,
@@ -145,6 +155,7 @@ class JobStore:
                         max_attempts,
                         idempotency_key,
                         _now_iso(),
+                        json.dumps(sorted(scopes) if scopes else []),
                     ),
                 )
                 row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

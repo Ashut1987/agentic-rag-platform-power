@@ -16,7 +16,7 @@ import yaml
 from dotenv import load_dotenv
 
 from ..config import load_settings
-from ..domain.profiles import bootstrap_general_profile
+from ..domain.profiles import RERANKER_CATALOG, bootstrap_general_profile
 from .fingerprint import profile_data_dir
 from .models import ClientRequirement, CorpusFingerprint, Recommendation
 
@@ -137,6 +137,13 @@ def recommend_profile(
                 "candidate_n": 40,
             }
             rationale.append("quality priority -> BGE cross-encoder reranking (candidate_n=40)")
+            if RERANKER_CATALOG["BAAI/bge-reranker-v2-m3"].backend != "onnx":
+                warnings.append(
+                    "bge-reranker-v2-m3 uses the sentence-transformers backend, "
+                    "which is not in the slim Docker API image: prefer "
+                    "bge-reranker-base (ONNX) for Docker deployments, or run "
+                    "locally with full requirements.txt."
+                )
         else:
             warnings.append(
                 "Quality priority on CPU hardware: cross-encoder reranking "

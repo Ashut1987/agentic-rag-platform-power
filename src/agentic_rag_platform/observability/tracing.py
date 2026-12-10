@@ -12,11 +12,12 @@ Design notes:
   recorded on LLM spans when the provider returns usage metadata.
 """
 
+import contextvars
 import logging
 import os
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from opentelemetry import trace
 from opentelemetry.trace import Span
@@ -78,6 +79,30 @@ def trace_span(name: str, attributes: Optional[Mapping[str, Any]] = None) -> Ite
         yield span
 
 
+# Per-request LLM token accumulator (FinOps telemetry, Milestone 5 G4).
+# record_llm_usage adds to the active accumulator; the API middleware and
+# job worker reset it per unit of work and read totals for metrics.
+_llm_usage_var: contextvars.ContextVar[Optional[Dict[str, int]]] = contextvars.ContextVar(
+    "llm_usage", default=None
+)
+
+
+def reset_llm_usage() -> contextvars.Token:
+    return _llm_usage_var.set({"input_tokens": 0, "output_tokens": 0})
+
+
+def get_llm_usage() -> Dict[str, int]:
+    current = _llm_usage_var.get()
+    return dict(current) if current is not None else {"input_tokens": 0, "output_tokens": 0}
+
+
+def _accumulate_usage(input_tokens: int, output_tokens: int) -> None:
+    current = _llm_usage_var.get()
+    if current is not None:
+        current["input_tokens"] += input_tokens
+        current["output_tokens"] += output_tokens
+
+
 def _payloads_enabled() -> bool:
     return os.getenv("TRACE_LLM_PAYLOADS", "").strip().lower() in {"1", "true", "yes"}
 
@@ -95,12 +120,15 @@ def record_llm_usage(
         metadata = getattr(response, "response_metadata", None) or {}
         usage = metadata.get("token_usage", {}) if isinstance(metadata, Mapping) else {}
     if isinstance(usage, Mapping):
-        if usage.get("input_tokens") is not None:
-            span.set_attribute("llm.input_tokens", int(usage["input_tokens"]))
-        if usage.get("output_tokens") is not None:
-            span.set_attribute("llm.output_tokens", int(usage["output_tokens"]))
+        input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
+        output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
+        if input_tokens is not None:
+            span.set_attribute("llm.input_tokens", int(input_tokens))
+        if output_tokens is not None:
+            span.set_attribute("llm.output_tokens", int(output_tokens))
         if usage.get("total_tokens") is not None:
             span.set_attribute("llm.total_tokens", int(usage["total_tokens"]))
+        _accumulate_usage(int(input_tokens or 0), int(output_tokens or 0))
     metadata = getattr(response, "response_metadata", None) or {}
     if isinstance(metadata, Mapping):
         model = metadata.get("model_name") or metadata.get("model")

@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from agentic_rag_platform.auth.passwords import hash_password, verify_password
 from agentic_rag_platform.auth.rate_limit import RateLimiter
 from agentic_rag_platform.auth.service import AuthService, Principal
-from agentic_rag_platform.auth.store import AppDbStore
+from agentic_rag_platform.auth.store import ROLE_SCOPES, AppDbStore
 from agentic_rag_platform.config import ConfigurationError, PlatformSettings
 
 SECRET = "test-secret-at-least-32-characters-long"  # pragma: allowlist secret
@@ -83,6 +83,24 @@ class LocalAuthTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.service.principal_from_bearer(pair["access_token"], tenant_header="other")
 
+    def test_reader_role_scopes_are_least_privilege(self):
+        reader = self.service.store.create_user(
+            "reader@acme.test", hash_password("reader-password-1")
+        )
+        self.service.store.set_membership(reader.id, self.tenant.id, "reader")
+
+        pair = self.service.authenticate_password("reader@acme.test", "reader-password-1")
+        principal = self.service.principal_from_bearer(pair["access_token"])
+
+        self.assertEqual(principal.roles, ["reader"])
+        self.assertEqual(principal.scopes, {"tasks:create", "tasks:read", "jobs:read"})
+        self.assertNotIn("jobs:cancel", principal.scopes)
+        self.assertNotIn("monitor:read", principal.scopes)
+
+    def test_invalid_role_rejected(self):
+        with self.assertRaises(ValueError):
+            self.service.store.set_membership(self.user.id, self.tenant.id, "superuser")
+
     def test_api_key_scopes_and_revocation(self):
         _record, raw = self.service.store.create_api_key(self.tenant.id, "ci", ["tasks:create"])
 
@@ -111,7 +129,7 @@ class OidcModeTests(unittest.TestCase):
 
     def test_oidc_claims_link_existing_user_and_password_login_disabled(self):
         user = self.store.create_user("person@acme.test", hash_password("unused-pw"))
-        self.store.set_membership(user.id, self.tenant_record.id, "viewer")
+        self.store.set_membership(user.id, self.tenant_record.id, "reader")
 
         class FakeVerifier:
             def verify(self, _token):
@@ -145,6 +163,26 @@ class OidcModeTests(unittest.TestCase):
 
 
 class SettingsAndDependencyTests(unittest.TestCase):
+    def test_accelerator_profile_fails_closed(self):
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(deployment_profile="accelerator", auth_mode="disabled")
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(
+                deployment_profile="accelerator",
+                auth_mode="local",
+                auth_jwt_secret="x" * 32,
+                rate_limit_requests_per_minute=0,
+                rate_limit_store="memory",
+            )
+        settings = PlatformSettings(
+            deployment_profile="accelerator",
+            auth_mode="local",
+            auth_jwt_secret="x" * 32,
+            rate_limit_requests_per_minute=120,
+            rate_limit_store="sqlite",
+        )
+        self.assertEqual(settings.deployment_profile, "accelerator")
+
     def test_local_mode_requires_jwt_secret(self):
         with self.assertRaises(ConfigurationError):
             PlatformSettings(auth_mode="local", auth_jwt_secret=None)
@@ -179,6 +217,63 @@ class SettingsAndDependencyTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as caught:
             dep(limited)
         self.assertEqual(caught.exception.status_code, 403)
+
+    def test_require_scopes_uses_and_semantics(self):
+        from agentic_rag_platform import api
+
+        dep = api.require_scopes("tasks:read", "jobs:read")
+        partial = Principal(
+            user_id="u1",
+            email="a@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=["reader"],
+            scopes={"tasks:read"},
+            auth_type="jwt",
+        )
+        with self.assertRaises(HTTPException) as caught:
+            dep(partial)
+        self.assertEqual(caught.exception.status_code, 403)
+
+        full = Principal(
+            user_id="u1",
+            email="a@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=["reader"],
+            scopes={"tasks:read", "jobs:read"},
+            auth_type="jwt",
+        )
+        self.assertIs(dep(full), full)
+
+    def test_monitor_and_ingestor_cannot_read_jobs(self):
+        from agentic_rag_platform import api
+
+        dep = api.require_scopes("jobs:read")
+        for role in ("monitor", "ingestor"):
+            principal = Principal(
+                user_id="u1",
+                email="a@b.test",
+                tenant_id="t1",
+                tenant_slug="acme",
+                roles=[role],
+                scopes=set(ROLE_SCOPES[role]),
+                auth_type="jwt",
+            )
+            with self.assertRaises(HTTPException) as caught:
+                dep(principal)
+            self.assertEqual(caught.exception.status_code, 403, role)
+
+        reader = Principal(
+            user_id="u2",
+            email="r@b.test",
+            tenant_id="t1",
+            tenant_slug="acme",
+            roles=["reader"],
+            scopes=set(ROLE_SCOPES["reader"]),
+            auth_type="jwt",
+        )
+        self.assertIs(dep(reader), reader)
 
     def test_missing_credentials_rejected_when_enabled(self):
         from agentic_rag_platform import api
@@ -222,7 +317,11 @@ class RateLimiterTests(unittest.TestCase):
                 return False
 
             def execute(self, sql, params=()):
-                if sql.startswith("SELECT count FROM rate_hits"):
+                if sql.startswith("CREATE TABLE") and self._conn.fail_create:
+                    raise RuntimeError("permission denied for schema public")
+                if "to_regclass" in sql:
+                    self._one = ("rate_hits",)
+                elif sql.startswith("SELECT count FROM rate_hits"):
                     self._one = (self._conn.counts.get(tuple(params), 0),)
                 elif sql.startswith("INSERT INTO rate_hits"):
                     key = tuple(params)
@@ -237,8 +336,9 @@ class RateLimiterTests(unittest.TestCase):
                 return self._one
 
         class FakePgConn:
-            def __init__(self):
+            def __init__(self, fail_create=False):
                 self.counts = {}
+                self.fail_create = fail_create
 
             def cursor(self):
                 return FakeCursor(self)
@@ -260,6 +360,11 @@ class RateLimiterTests(unittest.TestCase):
         self.assertTrue(second.allow("k", 2, now=60010.0))
         self.assertFalse(first.allow("k", 2, now=60020.0))
         self.assertTrue(second.allow("k", 2, now=60061.0))
+
+        # Least-privilege runtime role: CREATE denied, table pre-provisioned.
+        restricted = FakePgConn(fail_create=True)
+        app_limiter = PostgresRateLimiter("dsn", connection_factory=lambda: restricted)
+        self.assertTrue(app_limiter.allow("k", 5, now=60000.0))
 
     def test_sqlite_limiter_shared_across_instances(self):
         from agentic_rag_platform.auth.rate_limit import SqliteRateLimiter

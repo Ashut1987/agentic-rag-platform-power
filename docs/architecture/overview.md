@@ -1,59 +1,142 @@
 # Architecture overview
 
+This document describes the system as shipped in this repository: bounded
+typed workflows over profile-driven retrieval, selectable authentication,
+tenant-isolated corpora, durable async jobs, and tenant-scoped telemetry.
+For the file-by-file map see the [repository guide](./repository-guide.md);
+for assets and trust boundaries see the [threat model](../security/threat-model.md).
+
 ## Repository boundaries
 
 ```text
 src/agentic_rag_platform/
-  api.py                 HTTP transport and lifecycle
-  ui.py                  Streamlit client
-  domain/tasks.py        Versioned request and result contracts
-  application/           Bounded task registry and orchestration
-  retrieval/             LangGraph retrieval and answer-quality workflow
-  ingestion/             Document parsing, chunking, and ingestion entry point
-  storage/               Active-corpus manifest adapter
+  api.py                 HTTP transport, auth dependencies, lifecycle singletons
+  ui.py                  Streamlit client (login-gated when auth is enabled)
+  config.py              Typed settings; accelerator profile validates fail-closed
+  retrieval_profiles.py  Profile registry loading (bootstrap-general default)
+  domain/                Typed task contracts (tasks) and retrieval profiles
+  application/           Bounded workflow registry and orchestration
+  providers/             Ports and adapters: VectorStore, Embedding, LLM, Reranker
+  retrieval/             RetrievalService, LangGraph graph, critic, tenant routing
+  ingestion/             Document parsing, chunkers, staged ingestion
+  auth/                  Store, passwords, tokens, OIDC, rate limiting, CLI
+  jobs/                  Durable job worker (lease/heartbeat execution)
+  profiling/             Corpus fingerprinting and advisory profile selection
+  evaluation/            Offline retrieval-quality harness (Recall@k/MRR/nDCG)
+  observability/         OpenTelemetry tracing + per-request LLM token accumulator
+  storage/               App-DB job queue, request metrics, namespace prune
 tests/
-  unit/                  Fast deterministic tests with mocked external services
+  unit/                  Deterministic tests with mocked external services
+  integration/           Live pgvector test (skipped unless TEST_PGVECTOR_DSN set)
+  fixtures/              Golden set for offline retrieval evaluation
 docs/
-  architecture/          Current boundaries and operational design
-  adr/                   Material architecture decisions
+  architecture/          Overview, repository guide, strategies, pilot plan
+  adr/                   Material architecture decisions (layout, response cache)
+  runbooks/              POC demo and backup/restore procedures
 deploy/
-  compose.yaml           Hardened local container deployment
+  compose.yaml           Demo and accelerator Compose profiles
+  postgres-init.sql      Least-privilege Postgres roles and rate-limit table
+  postgres-rls.sql       Row-level security policies for the pgvector store
+scripts/
+  start-demo.ps1         Demo-profile first boot
+  start-accelerator.ps1  Accelerator first boot (forces topology, seeds tenant)
+  smoke-accelerator.ps1  Golden-path smoke with cross-tenant negatives
 ```
 
-The `src` layout prevents the checkout root from masking packaging/import errors.
-HTTP, task contracts, orchestration, retrieval, ingestion, and storage have
-separate ownership boundaries. Split modules further into ports/adapters when
-more than one implementation exists; avoid empty abstraction layers in advance.
+The `src` layout prevents the checkout root from masking packaging/import
+errors. HTTP, task contracts, orchestration, retrieval, ingestion, auth,
+jobs, and storage have separate ownership boundaries.
 
-## Runtime flow
+## Ports and adapters
 
-`api.py` validates a discriminated task request and dispatches only to a registered
-workflow. Workflows compose bounded Python and LLM steps. The existing query
-endpoint remains a compatibility client of the retrieval graph. One configured
-local model endpoint is reused sequentially; workflows do not create an
-unbounded number of agents or concurrently loaded models.
+Kernel behaviour sits behind small provider ports in `providers/`:
 
-Pinecone access remains behind the retrieval/ingestion boundary. Ingestion writes
-to a unique staging namespace, verifies the vector count, and atomically switches
-the active namespace manifest. The local manifest is suitable for a single
-instance or shared filesystem only; replace it with transactional shared state
-before multi-replica deployment.
+| Port | Adapters | Notes |
+|---|---|---|
+| `VectorStore` | Pinecone (`vector_store.py`), pgvector (`pgvector_store.py`) | pgvector also implements hybrid keyword search for RRF fusion; Pinecone deployments use dense-only retrieval |
+| `EmbeddingProvider` | HuggingFace / ONNX exports (`embeddings.py`) | Pinned model revisions; allowlist enforced by profile hard constraints |
+| `LLMProvider` | OpenAI-compatible endpoint (`llm.py`) | One configured generator/critic endpoint per deployment today |
+| `RerankerProvider` | Lexical overlap, cross-encoder, ONNX (`reranking.py`) | `bge-reranker-v2-m3` (sentence-transformers) is a local-only path, absent from the slim Docker image |
+| `Chunker` | Token-aware recursive chunking (`ingestion/chunkers.py`) | Chunk size capped by the embedding model's input limit |
 
-## Reliability and scale path
+Adapters are selected by the active retrieval profile, never by ad-hoc
+flags at call sites.
 
-The synchronous task endpoint has bounded request timeouts. Before scaling long
-tasks, introduce a durable task store and queue, idempotency keys, explicit
-status/cancel APIs, checkpointed human approval, and task-level traces. Define
-service ports and persistence contracts as those concrete requirements arrive.
-Do not treat in-memory API state or the local active-corpus file as distributed
-coordination.
+## Profile-driven retrieval flow
+
+1. Settings select a versioned `RetrievalProfile` (`bootstrap-general` is
+   the shipped default: token-aware 384/48 chunks, `multilingual-e5-small`
+   embeddings, dense candidate-20 → lexical final-5 within an ~1,800-token
+   context budget). Client profiles use `extends:` deltas only; platform
+   hard constraints (embedding/reranker allowlists, pinned revisions,
+   token caps) always apply and are never client-overridable.
+2. `RetrievalService` executes the profile: embed query → candidate search
+   (dense, plus keyword candidates fused with reciprocal-rank fusion where
+   the store supports it) → rerank → parent-context expansion → bounded
+   context assembly.
+3. The LangGraph workflow (`retrieval/graph.py`) generates an answer, then
+   a critic verifies groundedness/relevance against the retrieved context.
+   Critic calls bind a JSON-schema response format where the endpoint
+   supports it, with one bounded plain-prompt retry on malformed output.
+   Malformed-after-retry is recorded as unverified (`critic_passed=null`
+   plus a warning) — a parse failure is never presented as an evidence
+   failure, and never presented as a pass either.
+4. Changing the embedding model or chunking requires re-ingestion into a
+   new staged namespace; the previous active corpus stays live until the
+   staged corpus validates. Quality of a candidate profile is measured
+   offline with the evaluation harness against a golden set.
+
+## Tenant routing and isolation
+
+- Authenticated principals carry tenant, role-derived scopes, and user
+  identity into workflow state. Tenant selection (`X-Tenant-Id` or a
+  single-membership account) is required in auth-enabled modes.
+- Each tenant's corpus lives in a derived namespace (`<base>-<slug>`)
+  with a DB-stored tenant profile and an active-corpus manifest entry.
+  A stamped-profile mismatch between request and corpus fails explicitly
+  instead of silently querying with the wrong dials.
+- Telemetry rows are tenant-scoped; monitoring reads require the
+  `monitor:read` scope and return only the principal's tenant rows.
+- The accelerator topology adds Postgres least-privilege roles
+  (`rag_owner` for ingest/DDL, `rag_app` for runtime DML) and RLS
+  policies as defence in depth behind the application-level tenant filter.
+
+## Job lifecycle
+
+Async work runs through a DB-backed queue in the app DB:
+
+1. `POST /api/v1/tasks/async` enqueues a job with the submitter's scopes
+   persisted on the job row and an optional per-tenant idempotency key.
+2. The worker (`jobs/worker.py`) claims jobs under a lease with heartbeat
+   renewal, rebuilds a principal from the persisted job scopes (never a
+   blanket wildcard), and executes the registered workflow.
+3. Transient failures retry with exponential backoff up to `max_attempts`;
+   deterministic task errors are terminal. Expired leases from crashed
+   workers are reclaimed. Cancellation is cooperative via
+   `POST /api/v1/jobs/{id}/cancel` (`jobs:cancel` scope).
+4. Job list/get require the `jobs:read` scope: readers (and tenant
+   owners/admins) can inspect results; monitor and ingestor roles cannot.
+5. Execution records tenant-scoped telemetry (status, latency, task type,
+   retrieved/citation counts, critic outcome, LLM tokens). Terminal job
+   payloads/results are purged after the configured retention period.
+
+## Supported topologies
+
+| Topology | Services | Vector store / app DB | Auth posture | Use |
+|---|---|---|---|---|
+| Demo | `api`, `ui` (Compose default profile) | Pinecone + local files / SQLite | `AUTH_MODE=disabled` loopback defaults | Local evaluation on one machine |
+| Accelerator | `api`, `ui`, `worker`, `postgres` (pgvector) | pgvector / SQLite app DB in shared volume | Fail-closed: auth on, rate limiting on with shared Postgres limiter store | Consultant-led client pilot on one host (golden path) |
+| Scale-out (roadmap) | Multi-host behind a gateway | Shared transactional stores for app DB, limiter, metrics | Gateway-enforced limits; OIDC expected | Design direction; single-host state is a documented limit today |
 
 ## Quality and operations
 
-Pull requests run a Python-version test matrix, lint/format checks, package build,
-Bandit, dependency audit, secret scan, and CodeQL. Tagged releases build a
-non-root container, attach SBOM/provenance metadata, publish to GHCR, and add a
-build-provenance attestation. Cloud deployment remains environment-specific and
-must use protected environments and short-lived identity rather than static
-cloud keys. Use the protected `main` and short-lived work-branch flow described
-in the [GitHub branching strategy](./branching-strategy.md).
+Pull requests run a Python-version test matrix, lint/format checks,
+package builds, Bandit, dependency audit, secret scanning, and CodeQL.
+Tagged releases build non-root split `api`/`ui` images (the API image is
+torch-free; ONNX is the default embedding/reranker runtime), attach
+SBOM/provenance, publish to GHCR, and add a build-provenance attestation.
+Cloud deployment remains environment-specific and must use protected
+environments and short-lived identity rather than static cloud keys. See
+the [GitHub branching strategy](./branching-strategy.md), the
+[POC demo runbook](../runbooks/poc-demo.md), and
+[backup/restore](../runbooks/backup-restore.md).

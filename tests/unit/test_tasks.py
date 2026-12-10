@@ -137,6 +137,41 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             [step.mode for step in registry.registrations()[0].steps[-1:]],
         )
 
+    async def test_retrieve_answer_malformed_critic_warns_and_nulls_verdict(self):
+        citation = {
+            "id": "chunk-1",
+            "doc_id": "doc-1",
+            "doc_version": "v1",
+            "source": "plans/initial.txt",
+            "title": "initial",
+            "document_type": "txt",
+            "date": "",
+            "section": "",
+            "chunk_index": 0,
+            "content": "The project ends in June.",
+            "score": 0.9,
+        }
+
+        class FakeExecutor:
+            async def ainvoke(self, _request):
+                return {
+                    "generation": "The project ends in June.",
+                    "reranked_documents": [citation],
+                    "critic_malformed": True,
+                }
+
+        registry = build_task_registry(SimpleNamespace(), FakeExecutor())
+        response = await registry.execute(
+            RetrieveAnswerTask(task_type="retrieve_answer", query="When does it end?")
+        )
+
+        self.assertEqual(response.result.answer, "The project ends in June.")
+        self.assertIsNone(response.critic_passed)
+        self.assertEqual(
+            response.warnings,
+            ["Critic output was malformed; answer returned without critic verification."],
+        )
+
     async def test_registry_rejects_unknown_task_type(self):
         registry = TaskWorkflowRegistry()
         request = RetrieveAnswerTask(task_type="retrieve_answer", query="Question")

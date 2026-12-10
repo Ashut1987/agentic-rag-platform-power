@@ -11,7 +11,7 @@ services:
       API_HOST: 0.0.0.0
       API_PORT: "8000"
       TELEMETRY_DB_FILE: /var/lib/agentic-rag/request_metrics.sqlite3
-      PINECONE_API_KEY: ${PINECONE_API_KEY:?Set PINECONE_API_KEY in the root .env file}
+      PINECONE_API_KEY: ${PINECONE_API_KEY:-}
       INDEX_NAME: ${INDEX_NAME:-agentic-rag-poc}
       PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-portfolio-documents}
       PINECONE_REGION: ${PINECONE_REGION:-us-east-1}
@@ -31,6 +31,20 @@ services:
       RETRIEVAL_PROFILE: ${RETRIEVAL_PROFILE:-bootstrap-general}
       RETRIEVAL_PROFILES_FILE: ${RETRIEVAL_PROFILES_FILE:-config/retrieval-profiles.yaml}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      # Auth / tenancy / jobs (accelerator profile sets these from .env;
+      # defaults preserve the demo profile: disabled auth, Pinecone, memory limiter)
+      AUTH_MODE: ${AUTH_MODE:-disabled}
+      DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-demo}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      APP_DB_FILE: /var/lib/agentic-rag/app.sqlite3
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
+      VECTOR_STORE: ${VECTOR_STORE:-pinecone}
+      POSTGRES_DSN: ${POSTGRES_DSN:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-0}
+      RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-memory}
+      JOB_PAYLOAD_RETENTION_DAYS: ${JOB_PAYLOAD_RETENTION_DAYS:-7}
       MONITORING_API_KEY: ${MONITORING_API_KEY:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       TRACE_LLM_PAYLOADS: ${TRACE_LLM_PAYLOADS:-false}
@@ -76,6 +90,8 @@ services:
       - --server.headless=true
     environment:
       API_URL: http://api:8000/api/v1/query
+      ASSISTANT_API_URL: http://api:8000
+      ASSISTANT_API_KEY: ${ASSISTANT_API_KEY:-}
       MONITORING_API_URL: http://api:8000/api/v1/monitoring
       MONITORING_API_KEY: ${MONITORING_API_KEY:-}
       HOME: /tmp
@@ -103,6 +119,78 @@ services:
       start_period: 30s
       retries: 3
 
+  worker:
+    profiles: ["accelerator"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: api
+    command: ["agentic-rag-worker"]
+    environment:
+      PINECONE_API_KEY: ${PINECONE_API_KEY:-}
+      INDEX_NAME: ${INDEX_NAME:-agentic-rag-poc}
+      PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-portfolio-documents}
+      PINECONE_REGION: ${PINECONE_REGION:-us-east-1}
+      ACTIVE_NAMESPACE_FILE: /var/lib/agentic-rag/active_namespace.json
+      APP_DB_FILE: /var/lib/agentic-rag/app.sqlite3
+      AUTH_MODE: ${AUTH_MODE:-disabled}
+      DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-demo}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
+      VECTOR_STORE: ${VECTOR_STORE:-pinecone}
+      POSTGRES_DSN: ${POSTGRES_DSN:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-0}
+      RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-memory}
+      RETRIEVAL_PROFILE: ${RETRIEVAL_PROFILE:-bootstrap-general}
+      RETRIEVAL_PROFILES_FILE: config/retrieval-profiles.yaml
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      LOCAL_MODEL_BASE_URL: ${LOCAL_MODEL_BASE_URL:-http://host.docker.internal:11435/v1}
+      LOCAL_MODEL_API_KEY: ${LOCAL_MODEL_API_KEY:-local-token-bypass}
+      GENERATOR_MODEL: ${GENERATOR_MODEL:-local-model}
+      CRITIC_MODEL: ${CRITIC_MODEL:-local-model}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      CRITIC_TIMEOUT_SECONDS: ${CRITIC_TIMEOUT_SECONDS:-15}
+      MAX_QUERY_REWRITES: ${MAX_QUERY_REWRITES:-1}
+      JOB_PAYLOAD_RETENTION_DAYS: ${JOB_PAYLOAD_RETENTION_DAYS:-7}
+      TELEMETRY_DB_FILE: /var/lib/agentic-rag/request_metrics.sqlite3
+    volumes:
+      - corpus-state:/var/lib/agentic-rag
+      - embedding-cache:/var/cache/huggingface
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
+  postgres:
+    profiles: ["accelerator"]
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev-only-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-agentic_rag}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata-accelerator:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "pg_isready -U postgres -d $${POSTGRES_DB:-agentic_rag}"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
 volumes:
   corpus-state:
   embedding-cache:
+  pgdata-accelerator:

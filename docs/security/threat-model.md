@@ -1,31 +1,165 @@
-# Initial threat model
+# Threat model
+
+This threat model describes the shipped system at the Milestone 5 pilot
+boundary: a controlled, single-host, consultant-led pilot. It lists what
+is protected, where trust changes, the important attack paths, the
+controls in code today, and — explicitly — the claims this system does
+not make.
 
 ## Assets
 
-- Pinecone API credentials and indexed document content
-- Local model endpoint and prompt/retrieval inputs
-- Active-corpus manifest and versioned namespaces
-- GHCR image, release tags, and GitHub Actions identity
+- Tenant corpora: ingested document chunks, embeddings, and the
+  active-corpus manifests that point at them (per-tenant namespaces).
+- App DB contents: user password hashes (Argon2id), refresh-token and
+  API-key hashes (SHA-256), tenant/role assignments, durable job
+  payloads and results. Job payloads and results can contain document
+  text, so the app DB is sensitive at rest even though secrets inside it
+  are hashed.
+- Runtime secrets: `AUTH_JWT_SECRET`, OIDC client configuration,
+  Postgres credentials (least-privilege roles), Pinecone API key in the
+  demo profile, and the model-endpoint key.
+- Prompt and generation traffic between the API/worker and the
+  configured OpenAI-compatible model endpoint.
+- Telemetry metadata: request routes, status/latency, tenant ids,
+  hashed queries, critic outcomes, and LLM token counts. Telemetry
+  stores no prompts or responses.
+- Release integrity: GHCR images, version tags, and the GitHub Actions
+  identity that publishes them.
+- Host resources: local model endpoint, Hugging Face/ONNX model cache,
+  and the host filesystem holding `.env` and model weights.
 
-## Trust boundaries and controls
+## Trust boundaries
 
-- API requests are schema-validated and task types must be registered. Authentication
-  and tenant isolation are not implemented; do not expose the API publicly.
-- Local documents are read-only in Compose and excluded from the build context.
-- Ingestion stages data separately and activates it only after vector-count
-  validation. Old namespaces remain for rollback and require an explicit retention
-  policy.
-- Container runs as a non-root UID with a read-only root filesystem, dropped
-  capabilities, no-new-privileges, and loopback-only host port bindings.
-- CI uses read-only defaults, separate package-publish permissions, immutable
-  action commit pins, CodeQL, Bandit, dependency auditing, and secret scanning.
-- Release provenance and SBOM are produced with the OCI image. Protect version
-  tags and review the published digest before deploying.
+1. **Client → API.** Requests are schema-validated; task types must be
+   registered workflows. In auth-enabled modes every endpoint sits
+   behind a principal: disabled-dev (loopback only), local
+   Argon2id+JWT, OIDC via JWKS, scoped API keys, or hybrid. Scope
+   checks use AND semantics — a principal must hold every scope an
+   endpoint requires, or the tenant-wide `*` scope of owner/admin.
+2. **Tenant → tenant.** Isolation is enforced in layers: per-tenant
+   namespaces (`<base>-<slug>`), DB-stored tenant profiles with a
+   stamped-profile check that fails explicitly on mismatch, principal
+   tenant propagation into workflow state, tenant-scoped telemetry,
+   and — in the accelerator topology — Postgres least-privilege roles
+   (`rag_owner` ingest/DDL vs `rag_app` runtime DML) plus RLS policies.
+   Job reads are tenant-scoped and additionally require `jobs:read`;
+   monitor/ingestor roles cannot read job results.
+3. **API/worker → vector store.** The store receives embeddings and
+   tenant-scoped queries. Pinecone (demo) is a hosted third party;
+   pgvector (accelerator) runs in the pilot's own Postgres.
+4. **API/worker → model endpoint.** Questions, retrieved chunks, and
+   drafts are sent to the single configured OpenAI-compatible endpoint.
+   Whatever that endpoint logs or retains is a deployment property,
+   not a code guarantee; pilot contracts must pin it down per client.
+5. **Documents → model (indirect prompt injection).** Ingested text is
+   untrusted input that later enters the prompt context. A crafted
+   document can attempt to steer generation or extraction. Ingestion
+   is a deliberate human-gated seeding step, never automatic capture
+   from an open feed.
+6. **CI/release → registry.** Pinned actions, read-only workflow
+   defaults, separate publish permissions, SBOM/provenance, and
+   secret scanning protect the path from commit to GHCR image digest.
 
-## Known gaps
+## Key threats and controls today
 
-Authentication/authorization, tenant-aware index isolation, durable task state,
-shared transactional active-corpus state, approval workflows, tracing, production
-retention/deletion, and cloud runtime network policies remain unimplemented.
-Treat the current system as a controlled POC, not a production multi-tenant
-service.
+### Indirect prompt injection via documents
+
+Retrieved chunks are quoted to the generator as evidence, citations are
+attached per chunk, and a schema-bound critic checks that claims are
+grounded in the retrieved context and that the answer is relevant —
+unsupported claims force rejection/retry in the graph workflow.
+Extraction validates model output against a strict schema.
+Residual risk: a critic is a model behaviour control, not a proof;
+answers are only as trustworthy as the corpus and the critic sample
+reviewed for a pilot. Client golden sets include adversarial cases.
+
+### Critic fail-open behaviour (explicit)
+
+If critic output is malformed after one bounded retry (schema-bound,
+then plain-prompt fallback), the answer is returned **without critic
+verification**: `critic_passed=null` with a client-visible warning in
+the task response (`warnings`), and `critic_passed=null` in telemetry.
+This fail-open choice protects availability against flaky local model
+servers. It never presents unverified output as a pass — clients and
+pilot reviewers must treat `null` as "not measured" and sample-review
+those answers. A parse failure is deliberately never converted into an
+evidence rejection (which would misreport system health) nor into a
+silent pass (which would misreport answer quality).
+
+### Credential and session attacks
+
+- Passwords: Argon2id hashes only; passwords are prompted/provisioned,
+  never logged.
+- JWT access tokens are short-lived; refresh sessions rotate and are
+  stored as SHA-256 hashes, revocable per session.
+- API keys are stored hashed, can be scoped per key, expire, and can
+  be revoked; raw keys print once at creation.
+- OIDC verifies signatures against the IdP JWKS and links users
+  just-in-time by subject; password login is disabled in pure OIDC mode.
+- Rate limiting: per-identity limits; the accelerator profile requires
+  a non-zero limit with the shared Postgres limiter store and refuses
+  to start otherwise. The limiter tolerates least-privilege roles via
+  a pre-provisioned `rate_hits` table.
+
+### Tenant escape
+
+Cross-tenant reads are denied at the routing layer (tenant-scoped
+namespace/profile/corpus), at the job layer (tenant-filtered queries
+return 404 across tenants), and at the telemetry layer (rows carry the
+owning tenant). Negative tests cover: tenant B token reading tenant A
+jobs (404), tenant B querying tenant A corpus (no sources returned),
+reader attempting job cancellation (403), and non-monitor roles
+reading monitoring (403). RLS in Postgres is defence in depth behind
+the application filter, with the table owner role doing ingest.
+
+### Data exposure through jobs and telemetry
+
+Job payloads/results live in the app DB; terminal payloads are purged
+after `JOB_PAYLOAD_RETENTION_DAYS`. Telemetry records metadata and
+hashed queries only. The same purge discipline is what an operator
+must also apply to backups, volume snapshots, and logs — those are
+operations procedures, covered in the backup/restore runbook, and are
+frequently where pilot data actually leaks.
+
+### Supply chain and container surface
+
+Non-root images, read-only root filesystems, dropped capabilities,
+`no-new-privileges`, loopback-only host port bindings, split
+torch-free API image (ONNX runtime default — a materially smaller
+attack surface than a full torch install), pinned HF model revisions,
+and CI secret/dependency/CodeQL/container scanning.
+
+## Explicit non-claims
+
+- **Not** an internet-facing multi-tenant SaaS. The supported shapes
+  are the loopback demo profile and the single-host accelerator pilot
+  profile behind whatever network controls the client provides.
+- **Not** horizontally scaled today: the app DB (auth, jobs, telemetry)
+  is a single SQLite file on a shared volume, and the demo profile's
+  active-corpus manifest is a local file. Multi-host deployment needs
+  shared transactional stores and gateway-level limiting.
+- **Not** a response cache: no exact-match or semantic response
+  caching ships (ADR 0002 parks it pending measured repeat rates).
+- **No** per-tenant currency budgets and **no** model routing by
+  task/tenant: token usage is measured into tenant telemetry, and one
+  configured endpoint serves generator and critic.
+- **No** availability or quality percentage claims: latency, critic,
+  and repeat-rate numbers exist only as measured per pilot.
+- **No** zero-retention promise from code: retention is whatever the
+  chosen model endpoint, vector store, backups, and volume lifecycle
+  are configured to be.
+
+## Residual risks for reviewers
+
+1. Corpus poisoning and indirect prompt injection (see above) — the
+   pilot's document-approval process is the primary control.
+2. Model-endpoint trust: prompts leave the host/container boundary to
+   whatever is configured at `LOCAL_MODEL_BASE_URL`.
+3. Single-host blast radius: app DB, metrics, and (accelerator)
+   pgvector data on one host/volumes; backup discipline moves the risk,
+   it does not remove it.
+4. Local-model nondeterminism: critic verdicts and groundedness rates
+   vary with model/quantisation; pin and re-measure per pilot.
+5. Secrets in `.env` files on the operator workstation: git-ignored
+   and excluded from build contexts, still the highest-value file on
+   the machine.

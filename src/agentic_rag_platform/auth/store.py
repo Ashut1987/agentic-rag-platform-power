@@ -20,6 +20,17 @@ from typing import Any, Dict, Iterator, List, Optional
 
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
+# Closed role enum + least-privilege scope mapping (Milestone 5 G3).
+# owner/admin keep tenant-wide "*" by design; every other role is scoped.
+VALID_ROLES = {"owner", "admin", "ingestor", "reader", "monitor"}
+ROLE_SCOPES: Dict[str, set] = {
+    "owner": {"*"},
+    "admin": {"*"},
+    "ingestor": {"tasks:create", "tasks:read", "jobs:cancel", "tenants:ingest"},
+    "reader": {"tasks:create", "tasks:read", "jobs:read"},
+    "monitor": {"monitor:read", "tasks:read"},
+}
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY,
@@ -273,6 +284,10 @@ class AppDbStore:
             )
 
     def set_membership(self, user_id: str, tenant_id: str, role: str) -> None:
+        if role not in VALID_ROLES:
+            raise ValueError(
+                f"Invalid role {role!r}. Valid roles: {', '.join(sorted(VALID_ROLES))}."
+            )
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO memberships (user_id, tenant_id, role, created_at) VALUES (?, ?, ?, ?)"

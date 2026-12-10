@@ -22,7 +22,7 @@ from ..domain.tasks import (
     TaskResponse,
 )
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
-from ..retrieval.graph import parse_critic_verdict
+from ..retrieval.graph import bind_critic_llm, try_parse_critic_verdict
 
 logger = logging.getLogger(__name__)
 
@@ -329,6 +329,11 @@ def build_task_registry(
         )
         retrieved_chunk_count = len(_chunks(state))
         chunks = [] if state.get("rejected") else _chunks(state)
+        warnings: list[str] = []
+        if state.get("critic_malformed"):
+            warnings.append(
+                "Critic output was malformed; answer returned without critic verification."
+            )
         return _response(
             request,
             RetrieveAnswerResult(
@@ -336,8 +341,11 @@ def build_task_registry(
                 answer=state["generation"],
             ),
             _citations(chunks),
+            warnings=warnings,
             retrieved_chunk_count=retrieved_chunk_count,
-            critic_passed=not bool(state.get("rejected")),
+            critic_passed=(
+                None if state.get("critic_malformed") else not bool(state.get("rejected"))
+            ),
         )
 
     async def extract(request: TaskRequest) -> TaskResponse:
@@ -519,21 +527,42 @@ def build_task_registry(
             f"Criteria: {json.dumps(request.criteria)}\n"
             f"Evidence:\n{context}\n\nComparison:\n{json.dumps(payload.model_dump())}"
         )
+        verdict = None
         with trace_span("llm.critic", {"llm.operation": "critic"}) as span:
-            critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
-            record_llm_usage(span, critic_response, prompt_text=critic_prompt, operation="critic")
-        verdict = parse_critic_verdict(_model_text(critic_response))
-        critic_passed = bool(
-            verdict["groundedness"]
-            and verdict["relevance"]
-            and not verdict["insufficient_evidence"]
-        )
-        if not critic_passed:
-            raise TaskExecutionError(
-                "The comparison did not pass the evidence quality check.",
-                retrieved_chunk_count=retrieved_chunk_count,
-                critic_passed=False,
+            try:
+                critic_response = await bind_critic_llm(agent_system.critic_llm).ainvoke(
+                    critic_prompt
+                )
+                record_llm_usage(
+                    span, critic_response, prompt_text=critic_prompt, operation="critic"
+                )
+                verdict = try_parse_critic_verdict(_model_text(critic_response))
+            except Exception:  # noqa: BLE001 - schema binding unsupported: plain retry
+                verdict = None
+            if verdict is None:
+                critic_response = await agent_system.critic_llm.ainvoke(critic_prompt)
+                record_llm_usage(
+                    span, critic_response, prompt_text=critic_prompt, operation="critic"
+                )
+                verdict = try_parse_critic_verdict(_model_text(critic_response))
+        warnings: list[str] = []
+        if verdict is None:
+            critic_passed = None
+            warnings.append(
+                "Critic output was malformed; comparison returned without critic verification."
             )
+        else:
+            critic_passed = bool(
+                verdict["groundedness"]
+                and verdict["relevance"]
+                and not verdict["insufficient_evidence"]
+            )
+            if not critic_passed:
+                raise TaskExecutionError(
+                    "The comparison did not pass the evidence quality check.",
+                    retrieved_chunk_count=retrieved_chunk_count,
+                    critic_passed=False,
+                )
 
         all_chunks = [chunk for chunks in evidence_by_source.values() for chunk in chunks]
         result = CompareResult(
@@ -545,6 +574,7 @@ def build_task_registry(
             request,
             result,
             _citations(all_chunks),
+            warnings=warnings,
             retrieved_chunk_count=retrieved_chunk_count,
             critic_passed=critic_passed,
         )

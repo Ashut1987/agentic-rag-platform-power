@@ -41,7 +41,11 @@ def main() -> None:
     p_user.add_argument("--password", default=None, help="Omit to be prompted securely")
     p_user.add_argument("--name", default=None)
     p_user.add_argument("--tenant-slug", required=True)
-    p_user.add_argument("--role", default="owner")
+    p_user.add_argument(
+        "--role",
+        default="owner",
+        choices=["owner", "admin", "ingestor", "reader", "monitor"],
+    )
 
     p_key = sub.add_parser("create-api-key")
     p_key.add_argument("--tenant-slug", required=True)

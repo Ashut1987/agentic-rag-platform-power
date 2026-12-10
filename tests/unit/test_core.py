@@ -21,7 +21,9 @@ from agentic_rag_platform.providers.vector_store import PineconeVectorStore
 from agentic_rag_platform.retrieval.embeddings import LazyHuggingFaceEmbeddings
 from agentic_rag_platform.retrieval.graph import (
     ProductionAgentGraph,
+    bind_critic_llm,
     parse_critic_verdict,
+    try_parse_critic_verdict,
 )
 
 
@@ -89,6 +91,40 @@ class CriticVerdictTests(unittest.TestCase):
         self.assertEqual(graph.route_after_critic(valid), "valid")
         self.assertEqual(graph.route_after_critic(failed), "retry")
         self.assertEqual(graph.route_after_critic({**failed, "loop_count": 1}), "invalid")
+
+    def test_try_parse_distinguishes_malformed_from_failure(self):
+        self.assertIsNone(try_parse_critic_verdict("not json at all"))
+        self.assertIsNone(try_parse_critic_verdict('{"groundedness": true}'))
+        parsed = try_parse_critic_verdict(
+            '{"groundedness": false, "relevance": true,'
+            ' "insufficient_evidence": false, "unsupported_claims": ["x"]}'
+        )
+        self.assertIsNotNone(parsed)
+        self.assertFalse(parsed["groundedness"])
+
+    def test_malformed_critic_routes_valid_not_invalid(self):
+        graph = ProductionAgentGraph.__new__(ProductionAgentGraph)
+        graph.max_rewrites = 1
+        malformed_state = {
+            "critic_verdict": parse_critic_verdict("garbage"),
+            "critic_malformed": True,
+            "loop_count": 0,
+        }
+        self.assertEqual(graph.route_after_critic(malformed_state), "valid")
+
+    def test_bind_critic_llm_falls_back_without_bind(self):
+        class PlainLLM:
+            pass
+
+        plain = PlainLLM()
+        self.assertIs(bind_critic_llm(plain), plain)
+
+        class ExplodingBindLLM:
+            def bind(self, **_kwargs):
+                raise RuntimeError("unsupported")
+
+        exploding = ExplodingBindLLM()
+        self.assertIs(bind_critic_llm(exploding), exploding)
 
 
 class TimeoutBudgetTests(unittest.TestCase):
