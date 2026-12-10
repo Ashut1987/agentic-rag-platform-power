@@ -266,8 +266,11 @@ telemetry from hashed query fingerprints (ADR 0002 prerequisite — no prompt
 text stored), an ONNX embedding provider (onnxruntime + tokenizers
 mean-pooling; live-verified for the pinned e5-small export; default backend
 for e5-small), and a lightweight concurrent load-smoke script
-(`scripts/load_test.py`). Remaining: Redis/Postgres-backed limiting for true
-multi-host replicas, removing torch/sentence-transformers from the API image
-once every catalog model has an ONNX backend, formal load/security testing
-campaigns.
+(`scripts/load_test.py`). Since then also landed: Postgres-backed shared
+rate limiting (`RATE_LIMIT_STORE=postgres`) and a torch-free slim Docker API
+image (765MB, all catalog embedding paths + base reranker on ONNX).
+Remaining work is governed by the Milestone 5 pilot-hardening plan
+([pilot-hardening-plan.md](./pilot-hardening-plan.md)): golden-path
+accelerator deployment, documentation truth pass, human RBAC scopes,
+fail-closed enterprise defaults, structured critic output + FinOps telemetry.
 
