@@ -25,6 +25,7 @@ models/
 .phoenix/
 phoenix.db
 .state/
+.onboard/
 *.db
 *.sqlite
 *.sqlite3

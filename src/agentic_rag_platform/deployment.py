@@ -290,6 +290,80 @@ def _wait_http(url: str, attempts: int = 60, delay: float = 2.0) -> bool:
     return False
 
 
+def ensure_postgres(env_file, compose_file, effective, facts) -> None:
+    """Start pgvector, wait for readiness, converge least-privilege roles."""
+    print("Starting Postgres (accelerator profile)...")
+    run_compose(
+        ["up", "-d", "postgres"], env_file=env_file, compose_file=compose_file, env=effective
+    )
+    print("Waiting for Postgres...")
+    ready = False
+    for _ in range(60):
+        result = run_compose(
+            ["exec", "-T", "postgres", "pg_isready", "-U", "postgres", "-d", facts["postgres_db"]],
+            env_file=env_file,
+            compose_file=compose_file,
+            env=effective,
+            check=False,
+            capture=True,
+        )
+        if result.returncode == 0:
+            ready = True
+            break
+        time.sleep(2)
+    if not ready:
+        raise DeploymentError(
+            "Postgres did not become ready within 120s. Check compose logs for postgres."
+        )
+    print("Applying least-privilege roles (postgres-init.sql)...")
+    _exec_psql(
+        env_file,
+        compose_file,
+        effective,
+        facts["postgres_db"],
+        sql_file=REPO_ROOT / "deploy" / "postgres-init.sql",
+        variables={
+            "owner_password": facts["owner_password"],
+            "app_password": facts["app_password"],
+        },
+    )
+
+
+def apply_grants_and_rls(env_file, compose_file, effective, facts) -> None:
+    print("Granting runtime DML + applying RLS...")
+    _exec_psql(
+        env_file,
+        compose_file,
+        effective,
+        facts["postgres_db"],
+        sql="GRANT SELECT, INSERT, UPDATE, DELETE ON document_chunks TO rag_app;",
+    )
+    _exec_psql(
+        env_file,
+        compose_file,
+        effective,
+        facts["postgres_db"],
+        sql_file=REPO_ROOT / "deploy" / "postgres-rls.sql",
+    )
+
+
+def up_stack(env_file, compose_file, effective, build: bool = False) -> Dict[str, Any]:
+    print("Starting accelerator stack (api, ui, worker, postgres)...")
+    up_args = ["up", "-d"] + (["--build"] if build else [])
+    run_compose(up_args, env_file=env_file, compose_file=compose_file, env=effective)
+    print("Waiting for API health...")
+    healthy = _wait_http("http://127.0.0.1:8000/health")
+    run_compose(["ps"], env_file=env_file, compose_file=compose_file, env=effective, check=False)
+    readiness: Dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=30) as response:
+            readiness = json.loads(response.read().decode("utf-8"))
+    except Exception as error:  # noqa: BLE001 - readiness is advisory here
+        print(f"WARNING: API started but /ready did not pass yet ({error}). Check compose logs.")
+    print(f"API readiness: {json.dumps(readiness)}")
+    return {"healthy": healthy, "ready": readiness}
+
+
 # --------------------------------------------------------------------------
 # start-accelerator (shared core behind the .ps1/.sh wrappers)
 # --------------------------------------------------------------------------
@@ -329,42 +403,7 @@ def start_accelerator(
         print("Building accelerator images...")
         run_compose(["build"], env_file=env_file, compose_file=compose_file, env=effective)
 
-    print("Starting Postgres (accelerator profile)...")
-    run_compose(
-        ["up", "-d", "postgres"], env_file=env_file, compose_file=compose_file, env=effective
-    )
-    print("Waiting for Postgres...")
-    ready = False
-    for _ in range(60):
-        result = run_compose(
-            ["exec", "-T", "postgres", "pg_isready", "-U", "postgres", "-d", facts["postgres_db"]],
-            env_file=env_file,
-            compose_file=compose_file,
-            env=effective,
-            check=False,
-            capture=True,
-        )
-        if result.returncode == 0:
-            ready = True
-            break
-        time.sleep(2)
-    if not ready:
-        raise DeploymentError(
-            "Postgres did not become ready within 120s. Check compose logs for postgres."
-        )
-
-    print("Applying least-privilege roles (postgres-init.sql)...")
-    _exec_psql(
-        env_file,
-        compose_file,
-        effective,
-        facts["postgres_db"],
-        sql_file=REPO_ROOT / "deploy" / "postgres-init.sql",
-        variables={
-            "owner_password": facts["owner_password"],
-            "app_password": facts["app_password"],
-        },
-    )
+    ensure_postgres(env_file, compose_file, effective, facts)
 
     print(f"Ensuring tenant '{tenant_slug}' exists...")
     seed_tenant(env_file, compose_file, effective, tenant_slug)
@@ -373,37 +412,9 @@ def start_accelerator(
         print(f"Ingesting tenant '{tenant_slug}' corpus as rag_owner...")
         ingest_tenant(env_file, compose_file, effective, facts["owner_dsn"], tenant_slug)
 
-    print("Granting runtime DML + applying RLS...")
-    _exec_psql(
-        env_file,
-        compose_file,
-        effective,
-        facts["postgres_db"],
-        sql="GRANT SELECT, INSERT, UPDATE, DELETE ON document_chunks TO rag_app;",
-    )
-    _exec_psql(
-        env_file,
-        compose_file,
-        effective,
-        facts["postgres_db"],
-        sql_file=REPO_ROOT / "deploy" / "postgres-rls.sql",
-    )
-
-    print("Starting accelerator stack (api, ui, worker, postgres)...")
-    up_args = ["up", "-d"] + (["--build"] if build else [])
-    run_compose(up_args, env_file=env_file, compose_file=compose_file, env=effective)
-
-    print("Waiting for API health...")
-    healthy = _wait_http("http://127.0.0.1:8000/health")
-    run_compose(["ps"], env_file=env_file, compose_file=compose_file, env=effective, check=False)
-    readiness: Dict[str, Any] = {}
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=30) as response:
-            readiness = json.loads(response.read().decode("utf-8"))
-    except Exception as error:  # noqa: BLE001 - readiness is advisory here
-        print(f"WARNING: API started but /ready did not pass yet ({error}). Check compose logs.")
-    print(f"API readiness: {json.dumps(readiness)}")
-    return {"healthy": healthy, "ready": readiness, "effective_env": effective}
+    apply_grants_and_rls(env_file, compose_file, effective, facts)
+    result = up_stack(env_file, compose_file, effective, build=build)
+    return {**result, "effective_env": effective}
 
 
 # --------------------------------------------------------------------------
@@ -439,6 +450,11 @@ def run_smoke(
     globex_email: str,
     globex_password: str,
     job_timeout_seconds: int = 300,
+    acme_slug: str = "acme",
+    globex_slug: str = "globex",
+    smoke_query: str = "How many annual leave days, and max carry-forward?",
+    smoke_source: str = "sample-corpus/employee-handbook.txt",
+    smoke_expect: str = "24",
 ) -> Dict[str, Any]:
     checks: List[str] = []
 
@@ -456,25 +472,25 @@ def run_smoke(
             raise DeploymentError(f"login failed for {email} (HTTP {status})")
         return {"Authorization": f"Bearer {pair['access_token']}"}
 
-    query_body = {"query": "How many annual leave days, and max carry-forward?"}
-    print("== Login (tenant acme) ==")
-    acme = {**login(acme_email, acme_password), "X-Tenant-Id": "acme"}
-    check(bool(acme["Authorization"]), "acme login issued access token")
+    query_body = {"query": smoke_query}
+    print(f"== Login (tenant {acme_slug}) ==")
+    acme = {**login(acme_email, acme_password), "X-Tenant-Id": acme_slug}
+    check(bool(acme["Authorization"]), f"{acme_slug} login issued access token")
 
     print("== Sync tenant-scoped query ==")
     status, answer = _http_json(
         "POST", f"{base_url}/api/v1/query", headers=acme, body=query_body, timeout=300
     )
     check(
-        status == 200 and "24" in str(answer.get("generation", "")),
-        "sync query answered from acme corpus (24 days)",
+        status == 200 and smoke_expect in str(answer.get("generation", "")),
+        f"sync query answered from {acme_slug} corpus ({smoke_expect})",
     )
 
     print("== Async job via worker ==")
     job_body = {
         "task_type": "retrieve_answer",
         "query": query_body["query"],
-        "source": "sample-corpus/employee-handbook.txt",
+        "source": smoke_source,
         "output_format": "json",
     }
     status, job = _http_json(
@@ -493,27 +509,29 @@ def run_smoke(
     check(
         job.get("status") == "succeeded", f"worker completed job (attempts={job.get('attempts')})"
     )
-    check("24" in json.dumps(job.get("result") or {}), "job result contains the cited answer")
+    check(
+        smoke_expect in json.dumps(job.get("result") or {}), "job result contains the cited answer"
+    )
 
     print("== Tenant-scoped telemetry ==")
     status, summary = _http_json(
         "GET", f"{base_url}/api/v1/monitoring/summary?days=7", headers=acme
     )
     total = (summary.get("summary") or {}).get("total_requests") or 0
-    check(status == 200 and total >= 1, "monitoring summary has acme telemetry rows")
-    check(bool(summary.get("recent_requests")), "recent requests listed for acme")
+    check(status == 200 and total >= 1, f"monitoring summary has {acme_slug} telemetry rows")
+    check(bool(summary.get("recent_requests")), f"recent requests listed for {acme_slug}")
 
-    print("== Cross-tenant negatives (globex) ==")
-    globex = {**login(globex_email, globex_password), "X-Tenant-Id": "globex"}
+    print(f"== Cross-tenant negatives ({globex_slug}) ==")
+    globex = {**login(globex_email, globex_password), "X-Tenant-Id": globex_slug}
     status, _ = _http_json("GET", f"{base_url}/api/v1/jobs/{job['id']}", headers=globex)
-    check(status == 404, "globex cannot read acme job (HTTP 404)")
+    check(status == 404, f"{globex_slug} cannot read {acme_slug} job (HTTP 404)")
     status, globex_answer = _http_json(
         "POST", f"{base_url}/api/v1/query", headers=globex, body=query_body, timeout=300
     )
     sources = [s.get("source") for s in globex_answer.get("sources") or []]
     check(
-        status == 200 and "sample-corpus/employee-handbook.txt" not in sources,
-        "globex query has no acme corpus sources",
+        status == 200 and smoke_source not in sources,
+        f"{globex_slug} query has no {acme_slug} corpus sources",
     )
     print("\nSMOKE PASSED: accelerator golden path + tenant isolation verified.")
     return {"checks": checks, "job_id": job.get("id")}
