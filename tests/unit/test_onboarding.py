@@ -52,10 +52,10 @@ class OnboardTests(unittest.TestCase):
         )
         fake_secrets = {
             "AUTH_JWT_SECRET": JWT_SECRET,
-            "POSTGRES_PASSWORD": "strong-pg-pw",
+            "POSTGRES_PASSWORD": "strong-pg-pw",  # pragma: allowlist secret
             "POSTGRES_OWNER_DSN": "postgresql://rag_owner:owner-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
             "POSTGRES_DSN": "postgresql://rag_app:app-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
-            "LOCAL_MODEL_API_KEY": "pilot-key",
+            "LOCAL_MODEL_API_KEY": "pilot-key",  # pragma: allowlist secret
         }
         real_load = onboarding.deployment.load_env_file
         self._load_with_secrets = lambda path: {**real_load(path), **fake_secrets}
