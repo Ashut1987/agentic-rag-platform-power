@@ -22,7 +22,7 @@
 ## Claims register updates
 
 **Approved additions (shipped):** operator-run one-command onboarding
-with human approval and redacted evidence pack; stakeholder presets
+with human approval and redacted evidence pack; stake presets
 mapping onto existing settings; automated CI golden path with a fake
 model fixture; tokens-by-task telemetry; soft per-tenant daily token
 cap on reported usage; evaluation gate with `--fail-under-recall`.
@@ -44,6 +44,29 @@ an operator tool with a human gate); multi-host scale-out.
 - The token cap's accuracy is bounded by endpoint usage reporting.
 - Injection fixtures exercise plumbing with fake models; real-model
   behaviour sampling remains a per-pilot duty.
+
+## Review follow-ups (non-blocking, tracked 2026-12-11)
+
+Addressed on this branch: canonical term is **StakeProfile**
+(module `stake_profile.py`, file `stake-profile.example.yaml`);
+the deployment core's forced-topology list (accelerator profile +
+pgvector + rate-limit defaults) is now explicit in the
+`stake_profile` module docstring so its override of stake values on
+the deployment path is not silent; `*.sh text eol=lf` pinned in
+`.gitattributes`; the golden-path job moved to its own workflow with
+path filters so docs-only PRs skip it.
+
+Tracked, deliberately not in this PR:
+
+- **StakeProfile Phase 1.1** — persist stake on the tenant row
+  (stake columns on tenant + per-tenant retention derived from it).
+  Phase 1 is mapping-only by design.
+- **God-module split** — `deployment.py` (~760 lines) and
+  `onboarding.py` (~520) to be split by cohesion (core / smoke / CI)
+  when next touched substantively; the shared-core seams (env,
+  compose, smoke, CI) already mark the fault lines.
+- **Process** — Milestone 6 landed as one ~58-file PR (mitigated by
+  per-item commits). Future milestones: one PR per item.
 
 ## Non-targets (unchanged from Milestone 5)
 

@@ -712,7 +712,7 @@ def main() -> None:
     p_start.add_argument("--build", action="store_true")
     p_start.add_argument("--skip-ingest", action="store_true")
     p_start.add_argument(
-        "--stake-file", default=None, help="Optional stakeholder profile YAML (Milestone 6 #1)"
+        "--stake-file", default=None, help="Optional stake profile YAML (Milestone 6 #1)"
     )
 
     p_smoke = sub.add_parser("smoke", help="Run the accelerator golden-path smoke client")
@@ -733,7 +733,7 @@ def main() -> None:
         if args.command == "start-accelerator":
             stake_env = None
             if args.stake_file:
-                from .stakeholder import stake_file_to_env  # Milestone 6 #1
+                from .stake_profile import stake_file_to_env  # Milestone 6 #1
 
                 stake_env = stake_file_to_env(Path(args.stake_file))
             start_accelerator(

@@ -293,7 +293,7 @@ Shipped in this repository today:
   first-boot scripts (PowerShell and bash wrappers over one shared
   Python deployment core), a codified accelerator smoke test, an
   operator-run `agentic-rag-onboard` CLI (seed → fingerprint →
-  approval → ingest → evaluate → smoke → evidence pack), stakeholder
+  approval → ingest → evaluate → smoke → evidence pack), stake
   presets (`StakeProfile`), an automated CI golden path against a
   fake-model fixture, split torch-free `api` / `ui` Docker images
   (ONNX embedding/reranker defaults), opt-in OpenTelemetry tracing,

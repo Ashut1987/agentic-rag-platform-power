@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from agentic_rag_platform import deployment
 from agentic_rag_platform.config import ConfigurationError, PlatformSettings
-from agentic_rag_platform.stakeholder import (
+from agentic_rag_platform.stake_profile import (
     StakeProfile,
     apply_stake_profile,
     load_stake_profile,

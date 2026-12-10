@@ -1,0 +1,64 @@
+name: Accelerator Golden Path
+
+# Acceptance smoke with the fake-model fixture. Path-filtered (Milestone 6
+# review follow-up): docs-only PRs skip the multi-minute container build;
+# any code/deploy/config change runs the full golden path.
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "scripts/**"
+      - "deploy/**"
+      - "config/**"
+      - ".github/workflows/golden-path.yml"
+      - ".github/workflows/ci.yml"
+      - "Dockerfile"
+      - "pyproject.toml"
+      - "requirements.txt"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "scripts/**"
+      - "deploy/**"
+      - "config/**"
+      - ".github/workflows/golden-path.yml"
+      - ".github/workflows/ci.yml"
+      - "Dockerfile"
+      - "pyproject.toml"
+      - "requirements.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: golden-path-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  accelerator-golden-path:
+    name: Accelerator golden path (fake model)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - name: Install package
+        run: python -m pip install -e .
+      - name: Syntax-check shell wrappers
+        run: bash -n scripts/start-accelerator.sh scripts/smoke-accelerator.sh
+      - name: Golden path smoke (fake model fixture, no host llama-server)
+        run: python -m agentic_rag_platform.deployment ci-golden-path

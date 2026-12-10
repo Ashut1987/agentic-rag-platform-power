@@ -1,4 +1,4 @@
-"""StakeProfile Phase 1 (Milestone 6 #1): stakeholder deployment presets.
+"""StakeProfile Phase 1 (Milestone 6 #1): stake deployment presets.
 
 A StakeProfile is a *deployment-posture* contract, distinct from the
 per-corpus RetrievalProfile (which governs retrieval dials and is
@@ -17,6 +17,29 @@ over existing settings only — no new runtime behaviour:
 
 Precedence: platform hard constraints > stake profile > retrieval
 profile selection > generated defaults.
+
+Two resolution paths exist, and they differ by exactly one thing — the
+deployment core's forced topology. `apply_stake_profile` honours stake
+values as written (subject to PlatformSettings validation), while the
+deployment core (`deployment.build_effective_env`, used by the start
+scripts, onboard CLI, and CI) always forces, regardless of stake or
+env-file values:
+
+- ``DEPLOYMENT_PROFILE=accelerator``
+- ``VECTOR_STORE=pgvector``
+- ``RATE_LIMIT_PER_MINUTE=120`` when unset/0, and
+  ``RATE_LIMIT_STORE=postgres`` when unset/memory
+
+So a stake file selecting e.g. ``vector_store: pinecone`` takes effect
+via the settings resolver but is overridden on the deployment path —
+deliberately: those paths exist to bring up the accelerator topology.
+Platform validation (auth on, rate limit > 0 with a shared store,
+explicit non-default model key under the accelerator profile) applies
+on both paths.
+
+Not in Phase 1 (tracked as Phase 1.1 in
+docs/architecture/milestone-6-plan.md): persisting stake on the tenant
+row and per-tenant retention derived from it.
 """
 
 from pathlib import Path

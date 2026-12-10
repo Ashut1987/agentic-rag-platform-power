@@ -34,7 +34,7 @@ from .config import ConfigurationError
 from .profiling.fingerprint import profile_data_dir
 from .profiling.models import ClientRequirement
 from .profiling.selector import recommend_profile
-from .stakeholder import stake_file_to_env
+from .stake_profile import stake_file_to_env
 
 STAGES = [
     "validate",

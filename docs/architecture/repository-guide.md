@@ -69,7 +69,7 @@ on the repository root being on `sys.path`.
 | `storage/prune.py` | Stale staging-namespace cleanup |
 | `deployment.py` | Shared deployment core: env forcing/validation, Compose orchestration, seeding, smoke client, CI golden path (used by ps1/sh wrappers, onboard CLI, CI) |
 | `onboarding.py` | `agentic-rag-onboard` CLI: staged onboarding with approval gate, resumable ledger, redacted evidence pack |
-| `stakeholder.py` | StakeProfile contract, built-in presets, env generation, settings resolver |
+| `stake_profile.py` | StakeProfile contract, built-in presets, env generation, settings resolver |
 
 The workflow registry is intentionally bounded in code. Adding a task
 means defining its typed contract, implementing and registering its
@@ -94,7 +94,7 @@ autonomous agent.
 | `tests/unit/test_tracing.py` | Span attributes and LLM usage accounting |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
-| `tests/unit/test_stakeholder.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
+| `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
 | `tests/unit/test_onboarding.py` | Onboard approval gate, ledger resume, evidence-pack redaction |
 | `tests/unit/test_prompt_injection_fixtures.py` | Prompt-injection plumbing regression fixtures (labelled not resistance proof) |
 | `tests/unit/test_prune.py` | Namespace prune safety rules |
