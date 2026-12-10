@@ -57,6 +57,36 @@ class EffectiveEnvTests(unittest.TestCase):
             deployment.validate_env(effective)
 
 
+class CiCorpusTests(unittest.TestCase):
+    def test_copies_fixture_when_no_local_corpus(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "tests/fixtures/ci-corpus/sample-corpus/employee-handbook.txt"
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text("24 days of annual leave", encoding="utf-8")
+
+            deployment._ensure_ci_corpus(root)
+
+            copied = root / "data_source/sample-corpus/employee-handbook.txt"
+            self.assertTrue(copied.exists())
+            self.assertIn("24 days", copied.read_text(encoding="utf-8"))
+
+    def test_existing_local_corpus_is_untouched(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "data_source/sample-corpus/employee-handbook.txt"
+            existing.parent.mkdir(parents=True)
+            existing.write_text("sentinel local corpus", encoding="utf-8")
+
+            deployment._ensure_ci_corpus(root)
+
+            self.assertEqual(existing.read_text(encoding="utf-8"), "sentinel local corpus")
+
+
 class FakeModelTests(unittest.TestCase):
     def test_critic_prompt_gets_pass_verdict(self):
         fake = _load_fake_server()

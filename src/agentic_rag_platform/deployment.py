@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import secrets
+import shutil
 import subprocess  # nosec B404 - compose orchestration
 import sys
 import tempfile
@@ -544,7 +545,28 @@ def run_smoke(
 # --------------------------------------------------------------------------
 
 
+def _ensure_ci_corpus(root: Path = REPO_ROOT) -> None:
+    """CI checkouts have no data_source/ (git-ignored local corpus).
+
+    When no supported document exists under data_source/, copy the tracked
+    synthetic CI fixture corpus in so ingest has something to index. A
+    developer's real local corpus is never touched.
+    """
+    data_dir = root / "data_source"
+    supported = {".txt", ".pdf", ".docx"}
+    if data_dir.exists() and any(
+        p.is_file() and p.suffix.lower() in supported for p in data_dir.rglob("*")
+    ):
+        return
+    fixture = root / "tests" / "fixtures" / "ci-corpus" / "sample-corpus" / "employee-handbook.txt"
+    target = data_dir / "sample-corpus" / "employee-handbook.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(fixture, target)
+    print(f"No local corpus under {data_dir}; copied CI fixture corpus to {target}")
+
+
 def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
+    _ensure_ci_corpus()
     tmp = Path(tempfile.mkdtemp(prefix="agentic-rag-ci-"))
     env_file = tmp / ".env.ci-accelerator"
     jwt_secret = secrets.token_hex(32)
@@ -579,7 +601,9 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
         "RETRIEVAL_PROFILE": "bootstrap-general",
     }
     env_file.write_text(
-        "".join(f"{key}={value}\n" for key, value in env_values.items()), encoding="utf-8"
+        # codeql[py/clear-text-storage-sensitive-data]
+        "".join(f"{key}={value}\n" for key, value in env_values.items()),
+        encoding="utf-8",
     )
     # Ephemeral compose project: fresh volumes every run, so seeded users,
     # role passwords, and corpora are exactly the generated ones (this is
