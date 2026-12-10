@@ -20,7 +20,10 @@ param(
     [int]$JobTimeoutSeconds = 300
 )
 
-$ErrorActionPreference = "Stop"
+# Continue (not Stop): the Python core writes progress to stderr, which
+# redirected output would otherwise turn into a terminating error.
+# Exit codes are propagated explicitly below.
+$ErrorActionPreference = "Continue"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $python = $env:AGENTIC_RAG_PYTHON

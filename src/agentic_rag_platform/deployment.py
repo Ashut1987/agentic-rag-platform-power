@@ -498,7 +498,7 @@ def run_smoke(
     status, job = _http_json(
         "POST",
         f"{base_url}/api/v1/tasks/async",
-        headers={**acme, "Idempotency-Key": "smoke-accel-1"},
+        headers={**acme, "Idempotency-Key": f"smoke-accel-{secrets.token_hex(4)}"},
         body=job_body,
     )
     check(status == 202 and job.get("status") == "queued", f"async job queued (id={job.get('id')})")

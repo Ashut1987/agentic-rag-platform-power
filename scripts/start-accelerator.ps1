@@ -27,7 +27,10 @@ param(
 )
 
 Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
+# NOTE: do not use Stop here — the Python core writes progress to stderr,
+# which PowerShell would turn into a terminating NativeCommandError when
+# output is redirected. Exit codes are propagated explicitly below.
+$ErrorActionPreference = "Continue"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $python = $env:AGENTIC_RAG_PYTHON
