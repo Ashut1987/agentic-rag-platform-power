@@ -33,6 +33,7 @@ from .observability.tracing import (
 from .retrieval.graph import ProductionAgentGraph
 from .storage.jobs import JobRecord, JobStore
 from .storage.request_metrics import (
+    check_tenant_token_budget,
     initialize_metrics_store,
     prune_metrics,
     read_dashboard_metrics,
@@ -320,6 +321,24 @@ def require_scopes(*scopes: str):
     return dep
 
 
+def _enforce_token_budget(principal: Principal) -> None:
+    """Soft per-tenant daily token cap (Milestone 6 #5b).
+
+    Blocks new work only when *reported* usage today has reached the
+    cap; disabled cap (0) or unmeasured-only usage never blocks.
+    """
+    settings = load_settings()
+    cap = getattr(settings, "tenant_daily_token_cap", 0)
+    if cap <= 0 or not principal.tenant_id:
+        return
+    budget = check_tenant_token_budget(principal.tenant_id, cap, settings.telemetry_db_file)
+    if not budget["allowed"]:
+        raise HTTPException(
+            status_code=429,
+            detail="Daily token budget exceeded for this tenant.",
+        )
+
+
 def _require_tenant(principal: Principal) -> None:
     """Tenant-scoped endpoints need a resolved tenant in auth-enabled modes."""
     if load_settings().auth_mode == "disabled":
@@ -434,6 +453,7 @@ async def query_agent_endpoint(
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
     _require_tenant(_principal)
+    _enforce_token_budget(_principal)
     http_request.state.query_hash = _query_hash(request.query)
     try:
         with trace_span(
@@ -561,6 +581,7 @@ async def execute_task_endpoint(
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
     _require_tenant(_principal)
+    _enforce_token_budget(_principal)
     _task_query = getattr(request, "query", None)
     http_request.state.query_hash = _query_hash(
         _task_query
@@ -659,6 +680,7 @@ def submit_task_job(
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
     _require_tenant(_principal)
+    _enforce_token_budget(_principal)
     record, _created = _job_store(http_request).enqueue(
         task_type=request.task_type,
         payload=request.model_dump(mode="json"),

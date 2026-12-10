@@ -5,11 +5,14 @@ from contextlib import closing
 from pathlib import Path
 
 from agentic_rag_platform.storage.request_metrics import (
+    check_tenant_token_budget,
+    evaluate_token_budget,
     initialize_metrics_store,
     prune_metrics,
     read_dashboard_metrics,
     record_rating,
     record_request,
+    token_usage_today,
 )
 
 
@@ -240,6 +243,70 @@ class RequestMetricsTests(unittest.TestCase):
         self.assertEqual(by_task["extract"]["requests"], 1)
         self.assertEqual(by_task["extract"]["errors"], 1)
         self.assertEqual(by_task["extract"]["unmeasured_requests"], 1)
+
+    def test_token_usage_today_distinguishes_known_unmeasured_and_other_days(self):
+        record_request(
+            "known-1",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            1.0,
+            path=self.database_path,
+            tenant_id="t1",
+            tokens_in=70,
+            tokens_out=30,
+        )
+        record_request(
+            "unmeasured-1",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            1.0,
+            path=self.database_path,
+            tenant_id="t1",
+        )
+        record_request(
+            "other-tenant",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            1.0,
+            path=self.database_path,
+            tenant_id="t2",
+            tokens_in=999,
+            tokens_out=999,
+        )
+        record_request(
+            "yesterday",
+            "POST",
+            "/api/v1/tasks",
+            200,
+            1.0,
+            path=self.database_path,
+            tenant_id="t1",
+            tokens_in=500,
+            tokens_out=500,
+        )
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute(
+                "UPDATE request_metrics SET occurred_at = '2020-01-01T00:00:00+00:00' "
+                "WHERE request_id = 'yesterday'"
+            )
+            connection.commit()
+
+        usage = token_usage_today("t1", self.database_path)
+        self.assertEqual(usage["known_tokens"], 100)
+        self.assertEqual(usage["unmeasured_requests"], 1)
+        self.assertEqual(usage["requests"], 2)
+
+        self.assertEqual(evaluate_token_budget(100, 0, 0), (True, "disabled"))
+        self.assertEqual(evaluate_token_budget(100, 0, 100), (False, "exceeded"))
+        self.assertEqual(evaluate_token_budget(50, 3, 100), (True, "unmeasured_present"))
+        self.assertEqual(evaluate_token_budget(50, 0, 100), (True, "within_cap"))
+
+        budget = check_tenant_token_budget("t1", 100, self.database_path)
+        self.assertFalse(budget["allowed"])
+        self.assertEqual(budget["cap"], 100)
 
     def test_rating_only_applies_to_a_recorded_chat_query(self):
         record_request(

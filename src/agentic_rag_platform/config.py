@@ -56,6 +56,11 @@ class PlatformSettings:
     job_payload_retention_days: int = 7
     rate_limit_requests_per_minute: int = 0
     rate_limit_store: str = "memory"
+    # Soft per-tenant daily token cap (Milestone 6 #5b): 0 disables.
+    # Measured in reported tokens (in+out) per UTC day; unmeasured rows
+    # (endpoint reported no usage) are surfaced separately and never
+    # block on their own. Enforced at submit and at worker execution.
+    tenant_daily_token_cap: int = 0
     oidc_issuer_url: Optional[str] = None
     oidc_audience: Optional[str] = None
     oidc_jwks_uri: Optional[str] = None
@@ -107,6 +112,8 @@ class PlatformSettings:
                 raise ConfigurationError(f"{name} must not be negative.")
         if self.max_query_rewrites < 0:
             raise ConfigurationError("max_query_rewrites must not be negative.")
+        if self.tenant_daily_token_cap < 0:
+            raise ConfigurationError("tenant_daily_token_cap must not be negative.")
         if not 1 <= self.api_port <= 65535:
             raise ConfigurationError("api_port must be between 1 and 65535.")
         if not self.retrieval_profile.strip():
@@ -184,6 +191,7 @@ class PlatformSettings:
             job_payload_retention_days=int(os.getenv("JOB_PAYLOAD_RETENTION_DAYS", "7")),
             rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "0")),
             rate_limit_store=os.getenv("RATE_LIMIT_STORE", "memory"),
+            tenant_daily_token_cap=int(os.getenv("TENANT_DAILY_TOKEN_CAP", "0")),
             oidc_issuer_url=os.getenv("OIDC_ISSUER_URL") or None,
             oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
             oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,

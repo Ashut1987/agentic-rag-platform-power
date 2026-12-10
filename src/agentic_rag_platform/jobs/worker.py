@@ -30,7 +30,11 @@ from ..domain.tasks import TaskRequest
 from ..observability.tracing import _llm_usage_var, get_llm_usage, reset_llm_usage
 from ..retrieval.graph import ProductionAgentGraph
 from ..storage.jobs import JobRecord, JobStore
-from ..storage.request_metrics import initialize_metrics_store, record_request
+from ..storage.request_metrics import (
+    check_tenant_token_budget,
+    initialize_metrics_store,
+    record_request,
+)
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -48,6 +52,7 @@ class JobWorker:
         retry_base_seconds: float = 2.0,
         payload_retention_days: int = 7,
         telemetry_path: Any = None,
+        token_cap: int = 0,
     ) -> None:
         self.store = store
         self.registry = registry
@@ -57,6 +62,7 @@ class JobWorker:
         self.retry_base_seconds = retry_base_seconds
         self.payload_retention_days = payload_retention_days
         self.telemetry_path = telemetry_path
+        self.token_cap = token_cap
         self._last_purge_at = 0.0
 
     def _principal_for(self, job: JobRecord) -> Optional[Principal]:
@@ -114,6 +120,14 @@ class JobWorker:
             from pydantic import TypeAdapter
 
             request = TypeAdapter(TaskRequest).validate_python(job.payload)
+            if self.token_cap > 0 and job.tenant_id:
+                budget = await asyncio.to_thread(
+                    check_tenant_token_budget, job.tenant_id, self.token_cap, self.telemetry_path
+                )
+                if not budget["allowed"]:
+                    raise TaskExecutionError(
+                        "Daily token budget exceeded for this tenant.", status_code=429
+                    )
             response = await self.registry.execute(request, principal=self._principal_for(job))
             result = response.model_dump(mode="json")
             await asyncio.to_thread(self.store.complete, job.id, self.worker_id, result)
@@ -204,6 +218,7 @@ def main() -> None:
         poll_interval_seconds=args.poll_interval,
         payload_retention_days=getattr(settings, "job_payload_retention_days", 7),
         telemetry_path=settings.telemetry_db_file,
+        token_cap=getattr(settings, "tenant_daily_token_cap", 0),
     )
     if args.once:
         asyncio.run(worker.run_once())
