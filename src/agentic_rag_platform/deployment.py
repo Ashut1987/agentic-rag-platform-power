@@ -600,8 +600,8 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
         "MAX_QUERY_REWRITES": "0",
         "RETRIEVAL_PROFILE": "bootstrap-general",
     }
+    # codeql[py/clear-text-storage-sensitive-data]
     env_file.write_text(
-        # codeql[py/clear-text-storage-sensitive-data]
         "".join(f"{key}={value}\n" for key, value in env_values.items()),
         encoding="utf-8",
     )

@@ -43,8 +43,8 @@ class OnboardTests(unittest.TestCase):
         )
         self.work_dir = root / "work"
         self.env_file = root / ".env"
+        # codeql[py/clear-text-storage-sensitive-data]
         self.env_file.write_text(
-            # codeql[py/clear-text-storage-sensitive-data]
             "\n".join(
                 [
                     "AUTH_MODE=local",
