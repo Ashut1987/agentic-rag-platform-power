@@ -1,13 +1,10 @@
 import contextvars
 import json
 import logging
-import re
 import uuid
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Awaitable, Callable, Optional
-
-from pydantic import BaseModel, ValidationError
 
 from ..domain.tasks import (
     CompareResult,
@@ -24,6 +21,17 @@ from ..domain.tasks import (
 from ..domain.workers import WorkerRef
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..retrieval.graph import bind_critic_llm, try_parse_critic_verdict
+from .workers import (
+    ComparisonGenerationInput,
+    RenderOutputInput,
+    TaskExecutionError,
+    TextGenerationInput,
+    ValidateExtractionInput,
+    _model_text,
+    execute_worker,
+    register_workflow_workers,
+    render_markdown,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,21 +57,8 @@ class WorkflowMode(str, Enum):
     HYBRID = "hybrid"
 
 
-class TaskExecutionError(RuntimeError):
-    def __init__(
-        self,
-        message: str,
-        status_code: int = 502,
-        *,
-        retrieved_chunk_count: Optional[int] = None,
-        critic_passed: Optional[bool] = None,
-    ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        # Telemetry signals for failed tasks (M2/M3), recorded by the API
-        # layer from the exception when no TaskResponse is produced.
-        self.retrieved_chunk_count = retrieved_chunk_count
-        self.critic_passed = critic_passed
+# TaskExecutionError is defined in application.workers (Milestone 7 #2)
+# and re-exported above for existing importers.
 
 
 TaskHandler = Callable[[TaskRequest], Awaitable[TaskResponse]]
@@ -152,21 +147,6 @@ class TaskWorkflowRegistry:
         return tuple(self._workflows.values())
 
 
-class _ExtractionPayload(BaseModel):
-    values: dict[str, Optional[str]]
-
-
-class _ComparisonValue(BaseModel):
-    criterion: str
-    values: dict[str, Optional[str]]
-    analysis: str
-
-
-class _ComparisonPayload(BaseModel):
-    summary: str
-    comparisons: list[_ComparisonValue]
-
-
 def _chunks(state: dict[str, Any]) -> list[dict[str, Any]]:
     return state.get("reranked_documents", [])
 
@@ -202,10 +182,17 @@ def _response(
     warnings: Optional[list[str]] = None,
     retrieved_chunk_count: Optional[int] = None,
     critic_passed: Optional[bool] = None,
+    worker_registry: Any = None,
 ) -> TaskResponse:
-    rendered_output = (
-        render_markdown(result, sources) if request.output_format == "markdown" else None
-    )
+    rendered_output = None
+    if request.output_format == "markdown":
+        if worker_registry is not None:
+            spec = worker_registry.resolve("render_output", "1.0.0")
+            rendered_output = spec.handler(
+                RenderOutputInput(result=result, sources=sources)
+            ).rendered
+        else:
+            rendered_output = render_markdown(result, sources)
     return TaskResponse(
         task_id=str(uuid.uuid4()),
         task_type=request.task_type,
@@ -221,100 +208,6 @@ def _response(
     )
 
 
-def _model_text(response: Any) -> str:
-    return str(getattr(response, "content", response))
-
-
-def _parse_json_object(raw: str, output_name: str) -> dict[str, Any]:
-    candidate = raw.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", candidate, re.DOTALL)
-    if fenced:
-        candidate = fenced.group(1)
-    try:
-        value = json.loads(candidate)
-    except json.JSONDecodeError as error:
-        logger.warning("%s output was not valid JSON.", output_name)
-        raise TaskExecutionError(f"The model returned an invalid {output_name} result.") from error
-    if not isinstance(value, dict):
-        raise TaskExecutionError(f"The model returned an invalid {output_name} result.")
-    return value
-
-
-def _validate_payload(model: type[BaseModel], payload: dict[str, Any], name: str):
-    try:
-        return model.model_validate(payload)
-    except ValidationError as error:
-        logger.warning("%s output failed schema validation.", name)
-        raise TaskExecutionError(f"The model returned an invalid {name} result.") from error
-
-
-def _normalize_source_values(
-    values: dict[str, Any], sources: list[str]
-) -> Optional[dict[str, Optional[str]]]:
-    """Map model-emitted value keys back to the exact requested sources.
-
-    Small local models often suffix keys with a chunk index
-    (``roadmap/initial.txt#0``) or wrap a value in a single-key object.
-    Both forms unambiguously identify the source, so normalize them in
-    Python rather than rejecting an otherwise grounded comparison.
-    """
-    normalized: dict[str, Optional[str]] = {}
-    for source in sources:
-        key = next(
-            (
-                candidate
-                for candidate in values
-                if candidate == source or candidate.startswith(source)
-            ),
-            None,
-        )
-        if key is None:
-            return None
-        value = values[key]
-        if isinstance(value, dict):
-            if len(value) != 1:
-                return None
-            value = next(iter(value.values()))
-        if value is not None and not isinstance(value, str):
-            value = str(value)
-        normalized[source] = value
-    return normalized
-
-
-def render_markdown(result: Any, sources: list[SourceCitation]) -> str:
-    if isinstance(result, RetrieveAnswerResult):
-        sections = ["# Answer", result.answer]
-    elif isinstance(result, ExtractResult):
-        sections = ["# Extracted values"]
-        sections.extend(
-            f"- **{name}:** {value if value is not None else 'Not found'}"
-            for name, value in result.values.items()
-        )
-    elif isinstance(result, CompareResult):
-        sections = ["# Comparison", result.summary]
-        for item in result.comparisons:
-            sections.append(f"- **{item.criterion}:** {item.analysis}")
-            sections.extend(
-                f"  - {source}: {value if value is not None else 'Not found'}"
-                for source, value in item.values.items()
-            )
-    else:
-        raise TypeError(f"Unsupported task result type: {type(result).__name__}")
-
-    if sources:
-        sections.extend(
-            [
-                "",
-                "## Sources",
-                *[
-                    f"- {source.title} ({source.source}, chunk {source.chunk_index})"
-                    for source in sources
-                ],
-            ]
-        )
-    return "\n\n".join(sections)
-
-
 def build_task_registry(
     agent_system: Any,
     graph_executor: Any,
@@ -322,6 +215,12 @@ def build_task_registry(
 ) -> TaskWorkflowRegistry:
     registry = TaskWorkflowRegistry()
     retrieval_executor = retrieval_executor or graph_executor
+    # Milestone 7 #2: workflow-step workers; handlers compose through
+    # this registry instead of inline closure calls.
+    workers = register_workflow_workers(agent_system)
+    # Substitution seam: tests (and future pipelines) can replace a
+    # worker by name/version on this registry before executing.
+    registry.worker_registry = workers
 
     async def retrieve_answer(request: TaskRequest) -> TaskResponse:
         if not isinstance(request, RetrieveAnswerTask):
@@ -354,6 +253,7 @@ def build_task_registry(
             critic_passed=(
                 None if state.get("critic_malformed") else not bool(state.get("rejected"))
             ),
+            worker_registry=workers,
         )
 
     async def extract(request: TaskRequest) -> TaskResponse:
@@ -388,20 +288,19 @@ def build_task_registry(
                 "facts.\n\n"
                 f"Fields: {json.dumps(field_specs)}\n\nContext:\n{context}\n\nJSON:"
             )
-            with trace_span("llm.extract", {"llm.operation": "extract"}) as span:
-                model_response = await agent_system.generator_llm.ainvoke(extraction_prompt)
-                record_llm_usage(
-                    span, model_response, prompt_text=extraction_prompt, operation="extract"
-                )
-            payload = _validate_payload(
-                _ExtractionPayload,
-                _parse_json_object(_model_text(model_response), "extraction"),
-                "extraction",
+            generated = await execute_worker(
+                workers,
+                "extraction_generation",
+                TextGenerationInput(prompt=extraction_prompt),
             )
-            expected = {field.name for field in request.fields}
-            if set(payload.values) != expected:
-                raise TaskExecutionError("The model returned an extraction with unexpected fields.")
-            values = payload.values
+            validated = await execute_worker(
+                workers,
+                "validate_extraction_schema",
+                ValidateExtractionInput(
+                    raw_text=generated.text, fields=[field.name for field in request.fields]
+                ),
+            )
+            values = validated.values
             warnings = []
         return _response(
             request,
@@ -409,6 +308,7 @@ def build_task_registry(
             _citations(chunks),
             warnings,
             retrieved_chunk_count=retrieved_chunk_count,
+            worker_registry=workers,
         )
 
     async def compare(request: TaskRequest) -> TaskResponse:
@@ -456,76 +356,16 @@ def build_task_registry(
             f"Criteria: {json.dumps(request.criteria)}\n"
             f"Evidence:\n{context}"
         )
-        # Schema-constrained generation: small local models otherwise tend to
-        # wrap the object in prose or use a string for 'values'. The enum names
-        # the exact source keys; deterministic normalization below handles
-        # servers that ignore propertyNames.
-        comparison_schema = {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["summary", "comparisons"],
-            "properties": {
-                "summary": {"type": "string"},
-                "comparisons": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["criterion", "values", "analysis"],
-                        "properties": {
-                            "criterion": {"type": "string"},
-                            "values": {
-                                "type": "object",
-                                "propertyNames": {"enum": list(request.sources)},
-                                "additionalProperties": {"type": ["string", "null"]},
-                            },
-                            "analysis": {"type": "string"},
-                        },
-                    },
-                },
-            },
-        }
-        json_generator = agent_system.generator_llm.bind(
-            response_format={
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "comparison",
-                    "strict": True,
-                    "schema": comparison_schema,
-                },
-            }
+        generated = await execute_worker(
+            workers,
+            "comparison_generation",
+            ComparisonGenerationInput(
+                prompt=comparison_prompt,
+                sources=list(request.sources),
+                criteria=list(request.criteria),
+            ),
         )
-        with trace_span("llm.compare", {"llm.operation": "compare"}) as span:
-            model_response = await json_generator.ainvoke(comparison_prompt)
-            record_llm_usage(
-                span, model_response, prompt_text=comparison_prompt, operation="compare"
-            )
-        payload = _validate_payload(
-            _ComparisonPayload,
-            _parse_json_object(_model_text(model_response), "comparison"),
-            "comparison",
-        )
-        by_criterion = {item.criterion: item for item in payload.comparisons}
-        if set(by_criterion) != set(request.criteria) or len(by_criterion) != len(
-            payload.comparisons
-        ):
-            raise TaskExecutionError(
-                "The model returned a comparison with missing or unexpected criteria."
-            )
-        normalized_comparisons = []
-        for criterion in request.criteria:
-            item = by_criterion[criterion]
-            normalized_values = _normalize_source_values(item.values, list(request.sources))
-            if normalized_values is None:
-                raise TaskExecutionError(
-                    "The model returned a comparison with unexpected source keys."
-                )
-            normalized_comparisons.append(
-                _ComparisonValue(
-                    criterion=criterion, values=normalized_values, analysis=item.analysis
-                )
-            )
-        payload = _ComparisonPayload(summary=payload.summary, comparisons=normalized_comparisons)
+        payload = generated.payload
 
         critic_prompt = (
             "Evaluate whether every factual claim in this JSON comparison is "
@@ -533,7 +373,7 @@ def build_task_registry(
             "Return only JSON with boolean fields groundedness, relevance, "
             "insufficient_evidence, and unsupported_claims as an array of strings.\n\n"
             f"Criteria: {json.dumps(request.criteria)}\n"
-            f"Evidence:\n{context}\n\nComparison:\n{json.dumps(payload.model_dump())}"
+            f"Evidence:\n{context}\n\nComparison:\n{json.dumps(payload)}"
         )
         verdict = None
         with trace_span("llm.critic", {"llm.operation": "critic"}) as span:
@@ -575,8 +415,8 @@ def build_task_registry(
         all_chunks = [chunk for chunks in evidence_by_source.values() for chunk in chunks]
         result = CompareResult(
             task_type="compare",
-            summary=payload.summary,
-            comparisons=[ComparisonFinding(**item.model_dump()) for item in payload.comparisons],
+            summary=payload["summary"],
+            comparisons=[ComparisonFinding(**item) for item in payload["comparisons"]],
         )
         return _response(
             request,
@@ -585,18 +425,37 @@ def build_task_registry(
             warnings=warnings,
             retrieved_chunk_count=retrieved_chunk_count,
             critic_passed=critic_passed,
+            worker_registry=workers,
         )
 
+    # Step worker refs (M7 #2): declarative pointers into the graph-node
+    # registry (retrieval/generator/critic) or the workflow-step
+    # registry (validate/render/generation). Mode derivation still
+    # comes from step modes; the compiler (#3) unifies execution.
     registry.register(
         "retrieve_answer",
         WorkflowMode.HYBRID,
         retrieve_answer,
         (
             WorkflowStep("validate_request", WorkflowMode.FUNCTION_ONLY),
-            WorkflowStep("retrieve_and_rerank", WorkflowMode.HYBRID),
-            WorkflowStep("generate_answer", WorkflowMode.LLM_ONLY),
-            WorkflowStep("critic_review", WorkflowMode.LLM_ONLY),
-            WorkflowStep("render_output", WorkflowMode.FUNCTION_ONLY),
+            WorkflowStep(
+                "retrieve_and_rerank",
+                WorkflowMode.HYBRID,
+                WorkerRef(name="retrieval", version="1.0.0"),
+            ),
+            WorkflowStep(
+                "generate_answer",
+                WorkflowMode.LLM_ONLY,
+                WorkerRef(name="generator", version="1.0.0"),
+            ),
+            WorkflowStep(
+                "critic_review", WorkflowMode.LLM_ONLY, WorkerRef(name="critic", version="1.0.0")
+            ),
+            WorkflowStep(
+                "render_output",
+                WorkflowMode.FUNCTION_ONLY,
+                WorkerRef(name="render_output", version="1.0.0"),
+            ),
         ),
     )
     registry.register(
@@ -606,8 +465,16 @@ def build_task_registry(
         (
             WorkflowStep("validate_request", WorkflowMode.FUNCTION_ONLY),
             WorkflowStep("retrieve_and_extract", WorkflowMode.HYBRID),
-            WorkflowStep("validate_extraction_schema", WorkflowMode.FUNCTION_ONLY),
-            WorkflowStep("render_output", WorkflowMode.FUNCTION_ONLY),
+            WorkflowStep(
+                "validate_extraction_schema",
+                WorkflowMode.FUNCTION_ONLY,
+                WorkerRef(name="validate_extraction_schema", version="1.0.0"),
+            ),
+            WorkflowStep(
+                "render_output",
+                WorkflowMode.FUNCTION_ONLY,
+                WorkerRef(name="render_output", version="1.0.0"),
+            ),
         ),
     )
     registry.register(
@@ -617,9 +484,19 @@ def build_task_registry(
         (
             WorkflowStep("validate_request", WorkflowMode.FUNCTION_ONLY),
             WorkflowStep("retrieve_sources", WorkflowMode.HYBRID),
-            WorkflowStep("generate_comparison", WorkflowMode.LLM_ONLY),
-            WorkflowStep("critic_review", WorkflowMode.LLM_ONLY),
-            WorkflowStep("render_output", WorkflowMode.FUNCTION_ONLY),
+            WorkflowStep(
+                "generate_comparison",
+                WorkflowMode.LLM_ONLY,
+                WorkerRef(name="comparison_generation", version="1.0.0"),
+            ),
+            WorkflowStep(
+                "critic_review", WorkflowMode.LLM_ONLY, WorkerRef(name="critic", version="1.0.0")
+            ),
+            WorkflowStep(
+                "render_output",
+                WorkflowMode.FUNCTION_ONLY,
+                WorkerRef(name="render_output", version="1.0.0"),
+            ),
         ),
     )
     return registry
