@@ -21,6 +21,7 @@ from ..domain.tasks import (
     TaskRequest,
     TaskResponse,
 )
+from ..domain.workers import WorkerRef
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..retrieval.graph import bind_critic_llm, try_parse_critic_verdict
 
@@ -72,6 +73,11 @@ TaskHandler = Callable[[TaskRequest], Awaitable[TaskResponse]]
 class WorkflowStep:
     name: str
     mode: WorkflowMode
+    # Optional worker reference (Milestone 7 #1). Purely declarative in
+    # this item: registry mode derivation below stays based on step
+    # modes for backward compatibility (deprecation path, not removed
+    # in M7); worker execution arrives with items #2/#3.
+    worker: Optional[WorkerRef] = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,8 @@ class TaskWorkflowRegistry:
             raise ValueError("Workflow step names must not be blank.")
         if len(set(names)) != len(names):
             raise ValueError("Workflow step names must be unique.")
+        # NOTE (M7 #1): an optional step.worker ref does not participate
+        # in mode derivation yet — derivation stays mode-based.
         step_modes = {step.mode for step in steps}
         if step_modes == {WorkflowMode.FUNCTION_ONLY}:
             derived_mode = WorkflowMode.FUNCTION_ONLY
