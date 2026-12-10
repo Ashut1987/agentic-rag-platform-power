@@ -23,7 +23,13 @@ from .domain.tasks import (
     TaskRequest,
     TaskResponse,
 )
-from .observability.tracing import init_tracing, trace_span
+from .observability.tracing import (
+    _llm_usage_var,
+    get_llm_usage,
+    init_tracing,
+    reset_llm_usage,
+    trace_span,
+)
 from .retrieval.graph import ProductionAgentGraph
 from .storage.jobs import JobRecord, JobStore
 from .storage.request_metrics import (
@@ -83,6 +89,12 @@ async def lifespan(application: FastAPI):
         application.state.retrieval_executor,
     )
     settings = load_settings()
+    application.state.settings = settings
+    application.state.auth_service = (
+        AuthService(settings) if settings.auth_mode != "disabled" else None
+    )
+    application.state.job_store = JobStore(settings.app_db_file)
+    application.state.job_store.init_db()
     request_timeout = settings.request_timeout_seconds
     worst_case = graph.worst_case_llm_seconds()
     if request_timeout < worst_case:
@@ -92,9 +104,7 @@ async def lifespan(application: FastAPI):
             worst_case,
         )
     application.state.request_timeout = request_timeout
-    if settings.auth_mode != "disabled":
-        AuthService(settings)  # initializes the app DB schema at startup
-    JobStore(settings.app_db_file).init_db()
+    # (AuthService/JobStore singletons initialized above.)
     if not settings.monitoring_api_key:
         logger.warning(
             "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
@@ -151,12 +161,14 @@ async def collect_request_metrics(request: Request, call_next):
     request_id = uuid4().hex
     request.state.request_id = request_id
     token = request_id_var.set(request_id)
+    usage_token = None
     try:
         if route not in TRACKED_ROUTES:
             response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
             return response
 
+        usage_token = reset_llm_usage()
         started_at = time.perf_counter()
         try:
             response = await call_next(request)
@@ -173,6 +185,8 @@ async def collect_request_metrics(request: Request, call_next):
                 getattr(request.state, "task_type", None),
                 tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
                 query_hash=getattr(request.state, "query_hash", None),
+                tokens_in=get_llm_usage()["input_tokens"] or None,
+                tokens_out=get_llm_usage()["output_tokens"] or None,
             )
             raise
 
@@ -188,10 +202,14 @@ async def collect_request_metrics(request: Request, call_next):
             getattr(request.state, "task_type", None),
             tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
             query_hash=getattr(request.state, "query_hash", None),
+            tokens_in=get_llm_usage()["input_tokens"] or None,
+            tokens_out=get_llm_usage()["output_tokens"] or None,
         )
         response.headers["X-Request-ID"] = request_id
         return response
     finally:
+        if usage_token is not None:
+            _llm_usage_var.reset(usage_token)
         request_id_var.reset(token)
 
 
@@ -240,14 +258,15 @@ class FeedbackRequest(BaseModel):
 
 
 def get_principal(request: Request) -> Principal:
-    settings = load_settings()
+    app_state = getattr(getattr(request, "app", None), "state", None)
+    settings = getattr(app_state, "settings", None) or load_settings()
     if settings.auth_mode == "disabled":
         principal = Principal.anonymous()
         state = getattr(request, "state", None)
         if state is not None:
             state.principal = principal
         return principal
-    service = AuthService(settings)
+    service = getattr(app_state, "auth_service", None) or AuthService(settings)
     try:
         principal = service.resolve_principal(
             request.headers, tenant_header=request.headers.get("X-Tenant-Id")
@@ -286,7 +305,7 @@ def require_scopes(*scopes: str):
         principal: Principal = Depends(get_principal),
         request: Request = None,  # type: ignore[assignment]
     ) -> Principal:
-        if "*" in principal.scopes or set(scopes) <= set(principal.scopes):
+        if "*" in principal.scopes or bool(set(scopes) & set(principal.scopes)):
             settings = load_settings()
             limit = settings.rate_limit_requests_per_minute
             if limit > 0 and request is not None:
@@ -450,7 +469,9 @@ async def query_agent_endpoint(
         raise HTTPException(status_code=500, detail="The request could not be processed.")
 
     http_request.state.retrieved_chunk_count = len(final_state.get("reranked_documents", []))
-    http_request.state.critic_passed = not bool(final_state.get("rejected"))
+    http_request.state.critic_passed = (
+        None if final_state.get("critic_malformed") else not bool(final_state.get("rejected"))
+    )
     chunks = [] if final_state.get("rejected") else final_state.get("reranked_documents", [])
     sources = []
     seen_sources = set()
@@ -598,7 +619,12 @@ class JobResponse(BaseModel):
     finished_at: Optional[str]
 
 
-def _job_store() -> JobStore:
+def _job_store(http_request: Optional[Request] = None) -> JobStore:
+    if http_request is not None:
+        app_state = getattr(getattr(http_request, "app", None), "state", None)
+        store = getattr(app_state, "job_store", None)
+        if store is not None:
+            return store
     store = JobStore(load_settings().app_db_file)
     store.init_db()
     return store
@@ -626,11 +652,12 @@ def _job_response(record: JobRecord) -> JobResponse:
 @app.post("/api/v1/tasks/async", response_model=JobResponse, status_code=202)
 def submit_task_job(
     request: TaskRequest,
+    http_request: Request,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     _principal: Principal = Depends(require_scopes("tasks:create")),
 ):
     _require_tenant(_principal)
-    record, _created = _job_store().enqueue(
+    record, _created = _job_store(http_request).enqueue(
         task_type=request.task_type,
         payload=request.model_dump(mode="json"),
         tenant_id=_principal.tenant_id,
@@ -638,28 +665,33 @@ def submit_task_job(
         user_id=_principal.user_id,
         email=_principal.email,
         idempotency_key=idempotency_key,
+        scopes=sorted(_principal.scopes),
     )
     return _job_response(record)
 
 
 @app.get("/api/v1/jobs", response_model=List[JobResponse])
 def list_task_jobs(
+    http_request: Request,
     limit: int = Query(default=50, ge=1, le=200),
     status: Optional[str] = Query(default=None),
-    _principal: Principal = Depends(require_scopes("tasks:read")),
+    _principal: Principal = Depends(require_scopes("tasks:read", "jobs:read")),
 ):
     _require_tenant(_principal)
-    records = _job_store().list_jobs(tenant_id=_principal.tenant_id, status=status, limit=limit)
+    records = _job_store(http_request).list_jobs(
+        tenant_id=_principal.tenant_id, status=status, limit=limit
+    )
     return [_job_response(record) for record in records]
 
 
 @app.get("/api/v1/jobs/{job_id}", response_model=JobResponse)
 def get_task_job(
     job_id: str,
-    _principal: Principal = Depends(require_scopes("tasks:read")),
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("tasks:read", "jobs:read")),
 ):
     _require_tenant(_principal)
-    record = _job_store().get(job_id, tenant_id=_principal.tenant_id)
+    record = _job_store(http_request).get(job_id, tenant_id=_principal.tenant_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return _job_response(record)
@@ -668,10 +700,11 @@ def get_task_job(
 @app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse)
 def cancel_task_job(
     job_id: str,
-    _principal: Principal = Depends(require_scopes("tasks:create")),
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("jobs:cancel")),
 ):
     _require_tenant(_principal)
-    record = _job_store().request_cancel(job_id, tenant_id=_principal.tenant_id)
+    record = _job_store(http_request).request_cancel(job_id, tenant_id=_principal.tenant_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return _job_response(record)

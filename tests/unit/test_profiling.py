@@ -113,6 +113,9 @@ class SelectorTests(unittest.TestCase):
         self.assertEqual(recommendation.overrides["retrieval"]["candidate_k"], 40)
         self.assertEqual(recommendation.overrides["reranking"]["strategy"], "cross-encoder")
         self.assertTrue(any("pgvector" in warning for warning in recommendation.warnings))
+        self.assertTrue(
+            any("sentence-transformers" in warning for warning in recommendation.warnings)
+        )
 
     def test_simple_corpus_needs_no_dial_overrides(self):
         fingerprint = _fingerprint(document_count=4, avg_doc_tokens=300.0, approx_total_tokens=1200)

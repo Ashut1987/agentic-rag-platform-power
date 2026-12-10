@@ -30,3 +30,14 @@ GRANT USAGE ON SCHEMA public TO rag_owner, rag_app;
 
 -- Only the owner role may create objects (tables/indexes via ensure_index).
 GRANT CREATE ON SCHEMA public TO rag_owner;
+
+-- Rate-limit counters: provisioned here (owner-run) so the runtime role
+-- never needs DDL. The limiter also tolerates denied CREATE TABLE when
+-- this table already exists.
+CREATE TABLE IF NOT EXISTS rate_hits (
+    key_hash TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (key_hash, window_start)
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON rate_hits TO rag_owner, rag_app;

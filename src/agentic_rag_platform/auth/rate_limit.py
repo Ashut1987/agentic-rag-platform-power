@@ -89,13 +89,22 @@ class PostgresRateLimiter:
     def __init__(self, dsn: str, *, connection_factory: Any = None) -> None:
         self._dsn = dsn
         self._connection_factory = connection_factory
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "CREATE TABLE IF NOT EXISTS rate_hits ("
-                " key_hash TEXT NOT NULL, window_start INTEGER NOT NULL,"
-                " count INTEGER NOT NULL, PRIMARY KEY (key_hash, window_start))"
-            )
-        # _connect commits on success for the default factory path.
+        try:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS rate_hits ("
+                    " key_hash TEXT NOT NULL, window_start INTEGER NOT NULL,"
+                    " count INTEGER NOT NULL, PRIMARY KEY (key_hash, window_start))"
+                )
+        except Exception:
+            # Least-privilege runtime roles cannot DDL (see
+            # deploy/postgres-init.sql, which provisions rate_hits as
+            # owner). Proceed only if the table already exists.
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('public.rate_hits')")
+                row = cur.fetchone()
+            if not row or row[0] is None:
+                raise
 
     @contextmanager
     def _connect(self) -> Iterator[Any]:

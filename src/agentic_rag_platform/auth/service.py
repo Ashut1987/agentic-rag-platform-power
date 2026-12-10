@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Set
 
 from .passwords import hash_password, needs_rehash, verify_password
-from .store import AppDbStore, UserRecord, hash_token
+from .store import ROLE_SCOPES, AppDbStore, UserRecord, hash_token
 from .tokens import create_access_token, verify_access_token
 
 
@@ -145,7 +145,7 @@ class AuthService:
                 tenant_id=match.tenant_id,
                 tenant_slug=match.tenant_slug,
                 roles=[match.role],
-                scopes={"*"},
+                scopes=set(ROLE_SCOPES.get(match.role, set())),
                 auth_type="jwt",
             )
         if len(memberships) == 1:
@@ -156,7 +156,7 @@ class AuthService:
                 tenant_id=only.tenant_id,
                 tenant_slug=only.tenant_slug,
                 roles=[only.role],
-                scopes={"*"},
+                scopes=set(ROLE_SCOPES.get(only.role, set())),
                 auth_type="jwt",
             )
         return Principal(
@@ -165,7 +165,9 @@ class AuthService:
             tenant_id=None,
             tenant_slug=None,
             roles=sorted({m.role for m in memberships}),
-            scopes={"*"},
+            scopes=set().union(*(ROLE_SCOPES.get(m.role, set()) for m in memberships))
+            if memberships
+            else set(),
             auth_type="jwt",
         )
 

@@ -79,6 +79,26 @@ two-role setup in [`postgres-init.sql`](./postgres-init.sql):
    (a `namespace` column), not a tenant security boundary — this platform
    remains single-tenant until the auth/tenant milestone.
 
+### Golden-path accelerator profile
+
+`deploy/compose.yaml` without a profile is the **demo profile** (Pinecone +
+host llama-server + SQLite, loopback only). The **accelerator profile** is the
+documented client-pilot topology:
+
+```powershell
+docker compose --profile accelerator up -d   # postgres + api + ui + worker
+```
+
+or the guided first-boot flow (roles → tenant ingest as owner → grants/RLS →
+stack up): `.\scripts\start-accelerator.ps1 -TenantSlug acme`
+
+It requires a reachable model endpoint, `AUTH_MODE != disabled` with
+`AUTH_JWT_SECRET`, `POSTGRES_DSN` (runtime `rag_app` DSN) and
+`POSTGRES_OWNER_DSN` (ingest/provisioning) in `.env` — see `.env.example`.
+Worker and API share the app DB and embedding cache volumes; tenant data is
+isolated by namespace + profile + DB manifest, with RLS as defense in depth
+when `postgres-rls.sql` is applied by the start script.
+
 Staged ingestion retains superseded namespaces; reclaim storage with the
 prune CLI (dry-run by default, never deletes the active namespace):
 

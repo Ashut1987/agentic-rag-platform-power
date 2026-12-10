@@ -15,16 +15,22 @@ import logging
 import time
 import uuid
 from contextlib import suppress
-from typing import Optional
+from typing import Any, Optional
 
 from dotenv import load_dotenv
 
-from ..application.workflows import TaskExecutionError, TaskWorkflowRegistry
+from ..application.workflows import (
+    TaskExecutionError,
+    TaskWorkflowRegistry,
+    build_task_registry,
+)
 from ..auth.service import Principal
 from ..config import load_settings
 from ..domain.tasks import TaskRequest
+from ..observability.tracing import _llm_usage_var, get_llm_usage, reset_llm_usage
 from ..retrieval.graph import ProductionAgentGraph
 from ..storage.jobs import JobRecord, JobStore
+from ..storage.request_metrics import initialize_metrics_store, record_request
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -41,6 +47,7 @@ class JobWorker:
         poll_interval_seconds: float = 1.0,
         retry_base_seconds: float = 2.0,
         payload_retention_days: int = 7,
+        telemetry_path: Any = None,
     ) -> None:
         self.store = store
         self.registry = registry
@@ -49,6 +56,7 @@ class JobWorker:
         self.poll_interval_seconds = poll_interval_seconds
         self.retry_base_seconds = retry_base_seconds
         self.payload_retention_days = payload_retention_days
+        self.telemetry_path = telemetry_path
         self._last_purge_at = 0.0
 
     def _principal_for(self, job: JobRecord) -> Optional[Principal]:
@@ -60,7 +68,9 @@ class JobWorker:
             tenant_id=job.tenant_id,
             tenant_slug=job.tenant_slug,
             roles=[],
-            scopes={"*"},
+            # Scopes recorded at enqueue time; "*" only for legacy rows
+            # enqueued before scope persistence (empty list).
+            scopes=set(job.scopes) if job.scopes else {"*"},
             auth_type="job",
         )
 
@@ -96,6 +106,10 @@ class JobWorker:
             return True
 
         heartbeat = asyncio.create_task(self._heartbeat_loop(job.id))
+        usage_token = reset_llm_usage()
+        started_at = time.perf_counter()
+        status_code = 200
+        response = None
         try:
             from pydantic import TypeAdapter
 
@@ -105,6 +119,7 @@ class JobWorker:
             await asyncio.to_thread(self.store.complete, job.id, self.worker_id, result)
             logger.info("Job %s succeeded (attempt %d).", job.id, job.attempts)
         except TaskExecutionError as error:
+            status_code = error.status_code
             # Deterministic task failures (validation/evidence) are not
             # retried: requeueing would repeat the same outcome.
             terminal_error = f"TaskExecutionError({error.status_code}): {error}"
@@ -117,6 +132,7 @@ class JobWorker:
                 force_terminal=True,
             )
         except Exception as error:  # noqa: BLE001 - worker must survive job failures
+            status_code = 500
             delay = min(self.retry_base_seconds * (2 ** max(0, job.attempts - 1)), 60.0)
             logger.warning(
                 "Job %s failed (%s); retry in %.0fs.", job.id, type(error).__name__, delay
@@ -132,6 +148,29 @@ class JobWorker:
             heartbeat.cancel()
             with suppress(asyncio.CancelledError):
                 await heartbeat
+            usage = get_llm_usage()
+            try:
+                await asyncio.to_thread(
+                    record_request,
+                    job.id,
+                    "JOB",
+                    "/api/v1/tasks",
+                    status_code,
+                    (time.perf_counter() - started_at) * 1000,
+                    getattr(response, "retrieved_chunk_count", None),
+                    len(response.sources) if response is not None else None,
+                    getattr(response, "critic_passed", None),
+                    job.task_type,
+                    self.telemetry_path,
+                    tenant_id=job.tenant_id,
+                    tokens_in=usage["input_tokens"] or None,
+                    tokens_out=usage["output_tokens"] or None,
+                )
+            except Exception as telemetry_error:  # noqa: BLE001 - never fail a job on telemetry
+                logger.warning(
+                    "Job telemetry recording failed (%s).", type(telemetry_error).__name__
+                )
+            _llm_usage_var.reset(usage_token)
         return True
 
     async def run_forever(self) -> None:
@@ -153,8 +192,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = load_settings()
     graph = ProductionAgentGraph(settings)
-    from ..application.workflows import build_task_registry
-
+    initialize_metrics_store(settings.telemetry_db_file)
     registry = build_task_registry(graph, graph.build_graph(), graph.build_retrieval_graph())
     store = JobStore(settings.app_db_file)
     store.init_db()
@@ -165,6 +203,7 @@ def main() -> None:
         lease_seconds=args.lease_seconds,
         poll_interval_seconds=args.poll_interval,
         payload_retention_days=getattr(settings, "job_payload_retention_days", 7),
+        telemetry_path=settings.telemetry_db_file,
     )
     if args.once:
         asyncio.run(worker.run_once())

@@ -48,6 +48,7 @@ class PlatformSettings:
     # oidc (federated IdP) | api_key (service clients only) |
     # hybrid (local + oidc). Default disabled preserves pre-auth behaviour.
     auth_mode: str = "disabled"
+    deployment_profile: str = "demo"
     app_db_file: Path = Path(".state/app.sqlite3")
     auth_jwt_secret: Optional[str] = None
     auth_access_token_minutes: int = 30
@@ -121,6 +122,22 @@ class PlatformSettings:
         object.__setattr__(self, "rate_limit_store", rate_store)
         if rate_store == "postgres" and not self.postgres_dsn:
             raise ConfigurationError("POSTGRES_DSN is required when RATE_LIMIT_STORE=postgres.")
+        deployment = (self.deployment_profile or "").strip().lower()
+        if deployment not in {"demo", "accelerator"}:
+            raise ConfigurationError("deployment_profile must be 'demo' or 'accelerator'.")
+        object.__setattr__(self, "deployment_profile", deployment)
+        if deployment == "accelerator":
+            if auth_mode == "disabled":
+                raise ConfigurationError(
+                    "Accelerator profile requires AUTH_MODE != disabled "
+                    "(local, oidc, api_key, or hybrid)."
+                )
+            if self.rate_limit_requests_per_minute <= 0:
+                raise ConfigurationError("Accelerator profile requires RATE_LIMIT_PER_MINUTE > 0.")
+            if rate_store == "memory":
+                raise ConfigurationError(
+                    "Accelerator profile requires RATE_LIMIT_STORE=sqlite or postgres."
+                )
         if auth_mode in {"local", "hybrid"} and (
             not self.auth_jwt_secret or len(self.auth_jwt_secret) < 32
         ):
@@ -148,6 +165,7 @@ class PlatformSettings:
             ),
             monitoring_api_key=os.getenv("MONITORING_API_KEY", ""),
             auth_mode=os.getenv("AUTH_MODE", "disabled"),
+            deployment_profile=os.getenv("DEPLOYMENT_PROFILE", "demo"),
             app_db_file=Path(os.getenv("APP_DB_FILE", ".state/app.sqlite3")).expanduser(),
             auth_jwt_secret=os.getenv("AUTH_JWT_SECRET") or None,
             auth_access_token_minutes=int(os.getenv("AUTH_ACCESS_TOKEN_MINUTES", "30")),

@@ -39,10 +39,21 @@ class GraphState(TypedDict, total=False):
     generation: str
     loop_count: int
     critic_verdict: Dict[str, Any]
+    critic_malformed: bool
     rejected: bool
 
 
-def parse_critic_verdict(value: str) -> Dict[str, Any]:
+def _malformed_verdict() -> Dict[str, Any]:
+    return {
+        "groundedness": False,
+        "relevance": False,
+        "insufficient_evidence": True,
+        "unsupported_claims": [],
+    }
+
+
+def try_parse_critic_verdict(value: str) -> Optional[Dict[str, Any]]:
+    """Parse a critic verdict; None means malformed (vs a legitimate fail)."""
     candidate = value.strip()
     fenced_json = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", candidate, re.DOTALL | re.IGNORECASE)
     if fenced_json:
@@ -50,12 +61,7 @@ def parse_critic_verdict(value: str) -> Dict[str, Any]:
     try:
         verdict = json.loads(candidate)
     except (TypeError, json.JSONDecodeError):
-        return {
-            "groundedness": False,
-            "relevance": False,
-            "insufficient_evidence": True,
-            "unsupported_claims": [],
-        }
+        return None
 
     if (
         isinstance(verdict, dict)
@@ -71,13 +77,50 @@ def parse_critic_verdict(value: str) -> Dict[str, Any]:
         or not isinstance(verdict.get("unsupported_claims"), list)
         or any(not isinstance(claim, str) for claim in verdict["unsupported_claims"])
     ):
-        return {
-            "groundedness": False,
-            "relevance": False,
-            "insufficient_evidence": True,
-            "unsupported_claims": [],
-        }
+        return None
     return verdict
+
+
+def parse_critic_verdict(value: str) -> Dict[str, Any]:
+    parsed = try_parse_critic_verdict(value)
+    return parsed if parsed is not None else _malformed_verdict()
+
+
+CRITIC_VERDICT_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "groundedness": {"type": "boolean"},
+        "relevance": {"type": "boolean"},
+        "insufficient_evidence": {"type": "boolean"},
+        "unsupported_claims": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["groundedness", "relevance", "insufficient_evidence", "unsupported_claims"],
+    "additionalProperties": False,
+}
+
+
+def bind_critic_llm(llm: Any) -> Any:
+    """Bind a JSON-schema response format where supported; else the plain llm.
+
+    Endpoints without schema support (some local servers) raise on bind or
+    on call — callers fall back to the plain prompt path with one retry.
+    """
+    bind = getattr(llm, "bind", None)
+    if not callable(bind):
+        return llm
+    try:
+        return bind(
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "critic_verdict",
+                    "strict": True,
+                    "schema": CRITIC_VERDICT_SCHEMA,
+                },
+            }
+        )
+    except Exception:  # noqa: BLE001 - unsupported binding falls back to plain
+        return llm
 
 
 def _local_health_url(base_url: str) -> str:
@@ -295,19 +338,35 @@ class ProductionAgentGraph:
         prompt_text = prompt.format(
             context=context, question=state["query"], generation=state["generation"]
         )
+        verdict: Optional[Dict[str, Any]] = None
         with trace_span("llm.critic", {"llm.operation": "critic"}) as span:
-            response = await (prompt | self.critic_llm).ainvoke(
-                {
-                    "context": context,
-                    "question": state["query"],
-                    "generation": state["generation"],
-                }
-            )
-            record_llm_usage(span, response, prompt_text=prompt_text, operation="critic")
-        verdict = parse_critic_verdict(str(response.content))
-        return {"critic_verdict": verdict}
+            inputs = {
+                "context": context,
+                "question": state["query"],
+                "generation": state["generation"],
+            }
+            try:
+                response = await (prompt | bind_critic_llm(self.critic_llm)).ainvoke(inputs)
+                record_llm_usage(span, response, prompt_text=prompt_text, operation="critic")
+                verdict = try_parse_critic_verdict(str(response.content))
+            except Exception:  # noqa: BLE001 - schema binding unsupported: plain retry below
+                verdict = None
+            if verdict is None:
+                # Bounded retry: one plain-prompt attempt after a malformed
+                # or schema-rejected bound response.
+                response = await (prompt | self.critic_llm).ainvoke(inputs)
+                record_llm_usage(span, response, prompt_text=prompt_text, operation="critic")
+                verdict = try_parse_critic_verdict(str(response.content))
+        if verdict is None:
+            logger.warning("Critic output malformed after retry; answer returned unverified.")
+            return {"critic_verdict": _malformed_verdict(), "critic_malformed": True}
+        return {"critic_verdict": verdict, "critic_malformed": False}
 
     def route_after_critic(self, state: GraphState) -> Literal["valid", "retry", "invalid"]:
+        if state.get("critic_malformed"):
+            # Parse failure after bounded retry is not evidence failure:
+            # the (unverified) answer stands rather than a false rejection.
+            return "valid"
         verdict = state.get("critic_verdict", {})
         if (
             verdict["groundedness"]

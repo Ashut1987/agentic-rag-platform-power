@@ -36,6 +36,28 @@ class FakeRegistry:
     async def execute(self, request, principal=None):
         self.calls.append((request, principal))
         behavior = self.behaviors.pop(0) if self.behaviors else "ok"
+        if behavior == "ok-usage":
+            from types import SimpleNamespace
+
+            from agentic_rag_platform.observability.tracing import (
+                record_llm_usage,
+                trace_span,
+            )
+
+            with trace_span("llm.fake") as span:
+                record_llm_usage(
+                    span,
+                    SimpleNamespace(
+                        usage_metadata={
+                            "input_tokens": 10,
+                            "output_tokens": 5,
+                            "total_tokens": 15,
+                        },
+                        response_metadata={},
+                    ),
+                    operation="fake",
+                )
+            return _success_response()
         if behavior == "ok":
             return _success_response()
         if behavior == "task-error":
@@ -152,8 +174,18 @@ class JobWorkerTests(unittest.IsolatedAsyncioTestCase):
         self._tmp.cleanup()
 
     def _worker(self, registry):
+        from agentic_rag_platform.storage.request_metrics import initialize_metrics_store
+
+        telemetry_path = Path(self._tmp.name) / "metrics.sqlite3"
+        initialize_metrics_store(telemetry_path)
+        self.telemetry_path = telemetry_path
         return JobWorker(
-            self.store, registry, worker_id="w1", retry_base_seconds=0, lease_seconds=60
+            self.store,
+            registry,
+            worker_id="w1",
+            retry_base_seconds=0,
+            lease_seconds=60,
+            telemetry_path=telemetry_path,
         )
 
     async def test_worker_completes_job(self):
@@ -168,6 +200,21 @@ class JobWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.result["result"]["answer"], "ok")
         self.assertEqual(len(registry.calls), 1)
         self.assertIsInstance(registry.calls[0][0], RetrieveAnswerTask)
+
+    async def test_worker_records_token_telemetry(self):
+        from agentic_rag_platform.storage.request_metrics import read_dashboard_metrics
+
+        registry = FakeRegistry(["ok-usage"])
+        job, _ = self.store.enqueue(task_type="retrieve_answer", payload=dict(PAYLOAD))
+        worker = self._worker(registry)
+
+        await worker.run_once()
+
+        dashboard = read_dashboard_metrics(path=self.telemetry_path)
+        self.assertEqual(dashboard["summary"]["total_requests"], 1)
+        self.assertEqual(dashboard["summary"]["total_tokens_in"], 10)
+        self.assertEqual(dashboard["summary"]["total_tokens_out"], 5)
+        self.assertEqual(dashboard["summary"]["avg_tokens_per_request"], 15.0)
 
     async def test_worker_retries_transient_failure_then_succeeds(self):
         registry = FakeRegistry(["boom", "ok"])
