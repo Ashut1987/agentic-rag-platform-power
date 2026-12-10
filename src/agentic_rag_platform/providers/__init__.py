@@ -11,11 +11,13 @@ from .pgvector_store import PgVectorStore
 from .reranking import (
     CrossEncoderReranker,
     LexicalReranker,
+    OnnxCrossEncoderReranker,
     RerankerProvider,
     build_reranker,
 )
 from .vector_store import (
     KeywordSearchStore,
+    NamespaceAdminStore,
     PineconeVectorStore,
     VectorStore,
     build_vector_store,
@@ -27,6 +29,8 @@ __all__ = [
     "HuggingFaceEmbeddingProvider",
     "KeywordSearchStore",
     "LLMProvider",
+    "OnnxCrossEncoderReranker",
+    "NamespaceAdminStore",
     "LexicalReranker",
     "PgVectorStore",
     "PineconeVectorStore",

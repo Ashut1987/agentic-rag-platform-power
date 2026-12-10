@@ -59,3 +59,30 @@ dependencies, while subsequent source-only builds should reuse that layer.
 
 For a step-by-step build, verification, and stakeholder walkthrough, see the
 [local POC demo runbook](../docs/runbooks/poc-demo.md).
+
+## PostgreSQL/pgvector (optional backend)
+
+Set `VECTOR_STORE=pgvector` and `POSTGRES_DSN` to use Postgres instead of
+Pinecone (required for hybrid keyword retrieval). Use the least-privilege
+two-role setup in [`postgres-init.sql`](./postgres-init.sql):
+
+1. As a superuser on the application database, run the script with strong
+   passwords supplied as psql variables (never committed):
+   `psql -v owner_password='...' -v app_password='...' -f deploy/postgres-init.sql`.
+2. Run a first ingest as `rag_owner` (its DSN in `POSTGRES_DSN`): this creates
+   the table/indexes via `ensure_index` and promotes a staging namespace.
+3. Grant the runtime role DML only:
+   `GRANT SELECT, INSERT, UPDATE, DELETE ON document_chunks TO rag_app;`
+4. Run the API with the `rag_app` DSN. Runtime sessions never execute DDL
+   (`CREATE EXTENSION` happens only in the provisioning path), so the app
+   role needs no superuser or CREATE rights. Namespace separation is logical
+   (a `namespace` column), not a tenant security boundary — this platform
+   remains single-tenant until the auth/tenant milestone.
+
+Staged ingestion retains superseded namespaces; reclaim storage with the
+prune CLI (dry-run by default, never deletes the active namespace):
+
+```powershell
+agentic-rag-prune-namespaces            # dry run: lists candidates
+agentic-rag-prune-namespaces --execute  # deletes superseded staging namespaces
+```

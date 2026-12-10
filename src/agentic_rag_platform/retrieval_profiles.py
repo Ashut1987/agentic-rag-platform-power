@@ -75,21 +75,7 @@ def load_profile_registry(
     return profiles
 
 
-def select_profile(settings: Any) -> RetrievalProfile:
-    """Resolve the profile named by ``settings.retrieval_profile``.
-
-    ``settings.embedding_model`` is a legacy override: empty means the
-    profile decides; a non-empty mismatch is a hard error rather than a
-    silent precedence surprise.
-    """
-    registry = load_profile_registry(getattr(settings, "retrieval_profiles_file", None))
-    name = getattr(settings, "retrieval_profile", "bootstrap-general")
-    profile = registry.get(name)
-    if profile is None:
-        available = ", ".join(sorted(registry))
-        raise ConfigurationError(
-            f"Retrieval profile {name!r} is not registered. Available profiles: {available}."
-        )
+def _validate_legacy_model(settings: Any, profile: RetrievalProfile) -> None:
     legacy_model = getattr(settings, "embedding_model", "") or ""
     if legacy_model and legacy_model != profile.embedding.model:
         raise ConfigurationError(
@@ -97,4 +83,28 @@ def select_profile(settings: Any) -> RetrievalProfile:
             f"{profile.profile_id} (model {profile.embedding.model!r}). "
             "Set EMBEDDING_MODEL to the profile model or choose a matching RETRIEVAL_PROFILE."
         )
+
+
+def load_profile_by_name(settings: Any, name: str) -> RetrievalProfile:
+    """Resolve a named profile (settings default or a per-tenant profile)."""
+    registry = load_profile_registry(getattr(settings, "retrieval_profiles_file", None))
+    profile = registry.get(name)
+    if profile is None:
+        available = ", ".join(sorted(registry))
+        raise ConfigurationError(
+            f"Retrieval profile {name!r} is not registered. Available profiles: {available}."
+        )
+    _validate_legacy_model(settings, profile)
     return profile
+
+
+def select_profile(settings: Any) -> RetrievalProfile:
+    """Resolve the profile named by ``settings.retrieval_profile``.
+
+    ``settings.embedding_model`` is a legacy override: empty means the
+    profile decides; a non-empty mismatch is a hard error rather than a
+    silent precedence surprise.
+    """
+    return load_profile_by_name(
+        settings, getattr(settings, "retrieval_profile", "bootstrap-general")
+    )

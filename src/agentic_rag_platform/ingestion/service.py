@@ -1,18 +1,25 @@
+import argparse
 import hashlib
 import uuid
 from pathlib import Path
-from typing import Any, Iterable, List
+from typing import Any, Iterable, List, Optional, Tuple
 
 import docx2txt
 import pypdf
 from dotenv import load_dotenv
 from langchain_core.documents import Document
 
+from ..auth.store import AppDbStore
 from ..config import ConfigurationError, load_settings
+from ..domain.profiles import RetrievalProfile
 from ..providers.embeddings import build_embedding_provider
 from ..providers.vector_store import build_vector_store
-from ..retrieval_profiles import select_profile
-from ..storage.active_namespace import ActiveNamespaceStore
+from ..retrieval_profiles import load_profile_by_name, select_profile
+from ..storage.active_namespace import (
+    ActiveNamespaceStore,
+    TenantActiveNamespaceStore,
+    tenant_namespace,
+)
 from .chunkers import build_chunker
 
 load_dotenv()
@@ -136,7 +143,29 @@ def promote_staged_namespace(
     namespace_store.promote(staging_namespace)
 
 
-def ingest() -> int:
+def _resolve_ingest_context(
+    settings: Any, tenant_slug: Optional[str]
+) -> Tuple[str, RetrievalProfile, Any]:
+    """Resolve (namespace, profile, manifest store) for global or tenant ingest."""
+    if not tenant_slug:
+        return (
+            settings.pinecone_namespace,
+            select_profile(settings),
+            ActiveNamespaceStore(settings.active_namespace_file),
+        )
+    store = AppDbStore(settings.app_db_file)
+    store.init_db()
+    tenant = store.get_tenant_by_slug(tenant_slug)
+    if tenant is None:
+        raise ConfigurationError(f"Unknown tenant slug: {tenant_slug!r}")
+    profile_name = store.get_tenant_profile_name(tenant.id) or settings.retrieval_profile
+    profile = load_profile_by_name(settings, profile_name)
+    namespace = tenant_namespace(settings.pinecone_namespace, tenant.slug)
+    manifest = TenantActiveNamespaceStore(store, tenant.id, profile.profile_id)
+    return namespace, profile, manifest
+
+
+def ingest(tenant_slug: Optional[str] = None) -> int:
     settings = load_settings()
     if settings.vector_store_backend == "pinecone" and not settings.pinecone_api_key:
         raise ConfigurationError("PINECONE_API_KEY must be configured.")
@@ -145,14 +174,13 @@ def ingest() -> int:
     if not data_dir.is_dir():
         raise ConfigurationError(f"DATA_DIR is not an existing directory: {data_dir}")
 
-    namespace = settings.pinecone_namespace
+    namespace, profile, namespace_store = _resolve_ingest_context(settings, tenant_slug)
     documents = load_documents(
         data_dir, deduplicate_content=settings.ingest_deduplicate_identical_content
     )
     if not documents:
         raise ConfigurationError(f"No supported documents found in DATA_DIR: {data_dir}")
 
-    profile = select_profile(settings)
     chunks = build_chunker(profile).split_documents(documents)
     embeddings = build_embedding_provider(profile)
     dimension = embeddings.dimension()
@@ -168,7 +196,6 @@ def ingest() -> int:
         raise ConfigurationError("PINECONE_NAMESPACE is too long to create a staging namespace.")
     for start in range(0, len(vectors), 100):
         vector_store.upsert(vectors[start : start + 100], staging_namespace)
-    namespace_store = ActiveNamespaceStore(settings.active_namespace_file)
     promote_staged_namespace(
         vector_store,
         namespace_store,
@@ -180,8 +207,16 @@ def ingest() -> int:
 
 
 def main() -> None:
-    count = ingest()
-    print(f"Ingested {count} chunks into the configured Pinecone namespace.")
+    parser = argparse.ArgumentParser(description="Ingest documents into the vector store.")
+    parser.add_argument(
+        "--tenant-slug",
+        default=None,
+        help="Ingest into this tenant's namespace/profile instead of the deployment-global corpus.",
+    )
+    args = parser.parse_args()
+    count = ingest(tenant_slug=args.tenant_slug)
+    scope = f"tenant {args.tenant_slug!r}" if args.tenant_slug else "the configured"
+    print(f"Ingested {count} chunks into {scope} namespace.")
 
 
 if __name__ == "__main__":

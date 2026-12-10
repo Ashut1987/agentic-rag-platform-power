@@ -43,6 +43,21 @@ class PlatformSettings:
     telemetry_db_file: Path = Path(".state/request_metrics.sqlite3")
     telemetry_prune_interval_seconds: float = 86400.0
     monitoring_api_key: str = ""
+    # Authentication (Milestone 4). Clients choose a mode at deploy time:
+    # disabled (local dev only) | local (Argon2 users in the app DB) |
+    # oidc (federated IdP) | api_key (service clients only) |
+    # hybrid (local + oidc). Default disabled preserves pre-auth behaviour.
+    auth_mode: str = "disabled"
+    app_db_file: Path = Path(".state/app.sqlite3")
+    auth_jwt_secret: Optional[str] = None
+    auth_access_token_minutes: int = 30
+    auth_refresh_token_days: int = 7
+    job_payload_retention_days: int = 7
+    rate_limit_requests_per_minute: int = 0
+    rate_limit_store: str = "memory"
+    oidc_issuer_url: Optional[str] = None
+    oidc_audience: Optional[str] = None
+    oidc_jwks_uri: Optional[str] = None
     # Vector store (Pinecone adapter defaults; adapters own their config)
     pinecone_api_key: Optional[str] = None
     pinecone_region: str = "us-east-1"
@@ -94,6 +109,28 @@ class PlatformSettings:
         if backend not in {"pinecone", "pgvector"}:
             raise ConfigurationError("vector_store_backend must be 'pinecone' or 'pgvector'.")
         object.__setattr__(self, "vector_store_backend", backend)
+        auth_mode = (self.auth_mode or "").strip().lower()
+        if auth_mode not in {"disabled", "local", "oidc", "api_key", "hybrid"}:
+            raise ConfigurationError(
+                "auth_mode must be one of disabled, local, oidc, api_key, hybrid."
+            )
+        object.__setattr__(self, "auth_mode", auth_mode)
+        rate_store = (self.rate_limit_store or "").strip().lower()
+        if rate_store not in {"memory", "sqlite", "postgres"}:
+            raise ConfigurationError("rate_limit_store must be 'memory', 'sqlite', or 'postgres'.")
+        object.__setattr__(self, "rate_limit_store", rate_store)
+        if rate_store == "postgres" and not self.postgres_dsn:
+            raise ConfigurationError("POSTGRES_DSN is required when RATE_LIMIT_STORE=postgres.")
+        if auth_mode in {"local", "hybrid"} and (
+            not self.auth_jwt_secret or len(self.auth_jwt_secret) < 32
+        ):
+            raise ConfigurationError(
+                "AUTH_JWT_SECRET (at least 32 chars) is required for local/hybrid auth modes."
+            )
+        if auth_mode in {"oidc", "hybrid"} and (not self.oidc_issuer_url or not self.oidc_audience):
+            raise ConfigurationError(
+                "OIDC_ISSUER_URL and OIDC_AUDIENCE are required for oidc/hybrid auth modes."
+            )
 
     @classmethod
     def from_env(cls) -> "PlatformSettings":
@@ -110,6 +147,17 @@ class PlatformSettings:
                 "TELEMETRY_PRUNE_INTERVAL_SECONDS", 86400.0
             ),
             monitoring_api_key=os.getenv("MONITORING_API_KEY", ""),
+            auth_mode=os.getenv("AUTH_MODE", "disabled"),
+            app_db_file=Path(os.getenv("APP_DB_FILE", ".state/app.sqlite3")).expanduser(),
+            auth_jwt_secret=os.getenv("AUTH_JWT_SECRET") or None,
+            auth_access_token_minutes=int(os.getenv("AUTH_ACCESS_TOKEN_MINUTES", "30")),
+            auth_refresh_token_days=int(os.getenv("AUTH_REFRESH_TOKEN_DAYS", "7")),
+            job_payload_retention_days=int(os.getenv("JOB_PAYLOAD_RETENTION_DAYS", "7")),
+            rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "0")),
+            rate_limit_store=os.getenv("RATE_LIMIT_STORE", "memory"),
+            oidc_issuer_url=os.getenv("OIDC_ISSUER_URL") or None,
+            oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
+            oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,
             pinecone_api_key=os.getenv("PINECONE_API_KEY") or None,
             pinecone_region=os.getenv("PINECONE_REGION", "us-east-1"),
             index_name=os.getenv("INDEX_NAME", "agentic-rag-poc"),

@@ -439,7 +439,7 @@ class TaskApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_task_endpoint_validates_and_returns_registered_result(self):
         class FakeRegistry:
-            async def execute(self, request):
+            async def execute(self, request, principal=None):
                 return TaskResponse(
                     task_id="task-1",
                     task_type=request.task_type,
@@ -514,7 +514,7 @@ class TaskApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_telemetry_failure_does_not_fail_the_request(self):
         class FakeRegistry:
-            async def execute(self, request):
+            async def execute(self, request, principal=None):
                 return TaskResponse(
                     task_id="task-1",
                     task_type=request.task_type,

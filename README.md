@@ -173,8 +173,51 @@ allowlist and the rule that chunks never exceed the embedding model's
 input limit — always apply. Switching profiles that change the embedding
 model or chunking requires a re-ingest (`agentic-rag-ingest`) into a new
 staged namespace; the previous active corpus is retained until the new
-one validates. See
+one validates. Retrieval quality can be measured offline against a
+golden set (Recall@k, MRR, nDCG, latency — no LLM generation involved):
+
+```powershell
+agentic-rag-evaluate --golden-file tests\fixtures\golden-set.json
+```
+
+For client onboarding, a corpus profiler recommends profile dials from
+measured document signals plus optional structured requirement inputs
+(advisory only — a human approves the delta, then evaluation validates):
+
+```powershell
+agentic-rag-profile-corpus --data-dir data_source --requirement client-requirement.yaml
+```
+
+See
 [chunking/embedding/retrieval strategy](./docs/architecture/chunking-embedding-retrieval-strategy.md).
+
+## Authentication (Milestone 4, POC)
+
+Deployments choose an auth mode with `AUTH_MODE`: `disabled` (default,
+loopback dev), `local` (Argon2id users in the app DB + JWT access/refresh
+tokens), `oidc` (federated IdP via JWKS, just-in-time user linking),
+`api_key` (scoped service keys only), or `hybrid` (local + OIDC). Provision
+local tenants/users/keys with `agentic-rag-auth` (passwords are prompted,
+raw API keys printed once). Human login is `POST /auth/login`; service
+clients send `X-API-Key`. The Streamlit UI sends `ASSISTANT_API_KEY` when
+set. Tenant isolation (M4c): ingest per tenant with
+`agentic-rag-ingest --tenant-slug <slug>` into the derived
+`<base>-<slug>` namespace using the tenant's DB-stored profile, with the
+active corpus tracked in the app DB; authenticated requests are routed to
+their tenant's namespace/profile/corpus, and tenant selection is required
+in auth-enabled modes. Telemetry tenant scoping and UI login are follow-ups.
+
+## Durable async jobs (Milestone 4d)
+
+Tasks can run asynchronously through a DB-backed queue: submit with
+`POST /api/v1/tasks/async` (optional `Idempotency-Key` header) for a
+`202` + job id, poll `GET /api/v1/jobs/{id}` (or list via `GET /api/v1/jobs`),
+and cancel with `POST /api/v1/jobs/{id}/cancel`. A separate worker process
+(`agentic-rag-worker`) claims jobs with leases/heartbeats, retries transient
+failures with backoff up to `max_attempts`, treats deterministic task errors
+as terminal, and reclaims expired leases from crashed workers. Jobs are
+tenant-scoped in auth-enabled modes; payloads/results live in the app DB —
+treat that database as sensitive at rest.
 
 ## Current scope and next milestones
 

@@ -24,6 +24,11 @@ dev = [
 [project.scripts]
 agentic-rag-api = "agentic_rag_platform.api:main"
 agentic-rag-ingest = "agentic_rag_platform.ingestion.service:main"
+agentic-rag-evaluate = "agentic_rag_platform.evaluation.runner:main"
+agentic-rag-prune-namespaces = "agentic_rag_platform.storage.prune:main"
+agentic-rag-profile-corpus = "agentic_rag_platform.profiling.selector:main"
+agentic-rag-auth = "agentic_rag_platform.auth.cli:main"
+agentic-rag-worker = "agentic_rag_platform.jobs.worker:main"
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

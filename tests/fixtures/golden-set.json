@@ -1,0 +1,44 @@
+{
+  "questions": [
+    {
+      "id": "orion-revised-date",
+      "question": "What is the revised target launch date for Project Orion?",
+      "expected_sources": ["roadmap/revised.txt"]
+    },
+    {
+      "id": "orion-revised-budget",
+      "question": "What is the revised budget for Project Orion and why did the budget change?",
+      "expected_sources": ["roadmap/revised.txt"]
+    },
+    {
+      "id": "leave-entitlement",
+      "question": "How many annual leave days is an employee entitled to, and what is the maximum carry-forward?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    },
+    {
+      "id": "phishing-reporting",
+      "question": "Within how long must suspected phishing be reported, and what is the P1 response target?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"]
+    },
+    {
+      "id": "release-42-date",
+      "question": "When was NovaDesk Analytics version 4.2 released?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"]
+    },
+    {
+      "id": "export-timeout-workaround",
+      "question": "What is the workaround for exports larger than 100,000 rows timing out?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"]
+    },
+    {
+      "id": "q3-revenue",
+      "question": "What was revenue in Q3 FY2027 and how much did it grow year over year?",
+      "expected_sources": ["sample-corpus/quarterly-business-review.txt"]
+    },
+    {
+      "id": "reimbursement-timing",
+      "question": "When are expense claims approved before the 25th of the month reimbursed?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"]
+    }
+  ]
+}

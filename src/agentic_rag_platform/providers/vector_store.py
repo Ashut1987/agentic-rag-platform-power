@@ -41,6 +41,15 @@ class VectorStore(Protocol):
 
 
 @runtime_checkable
+class NamespaceAdminStore(Protocol):
+    """Optional capability: list and delete whole namespaces (pruning)."""
+
+    def list_namespaces(self) -> List[str]: ...
+
+    def delete_namespace(self, namespace: str) -> None: ...
+
+
+@runtime_checkable
 class KeywordSearchStore(Protocol):
     """Optional capability: keyword (lexical) retrieval beside dense search.
 
@@ -226,6 +235,12 @@ class PineconeVectorStore:
         except Exception as error:  # noqa: BLE001 - readiness probe
             logger.warning("Vector store readiness check failed (%s).", type(error).__name__)
             return False
+
+    def list_namespaces(self) -> List[str]:
+        return [str(name) for name in (self._index.list_namespaces() or [])]
+
+    def delete_namespace(self, namespace: str) -> None:
+        self._index.delete_namespace(namespace)
 
 
 def build_vector_store(settings: Any) -> Any:

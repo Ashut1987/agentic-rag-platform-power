@@ -216,7 +216,58 @@ retrieval fused with reciprocal-rank fusion in `RetrievalService`
 (lexical baseline, lazy cross-encoder adapter for allowlisted BGE
 rerankers), and BGE-M3 as an allowlisted embedding option — all
 selected by profile/settings (`VECTOR_STORE=pgvector` +
-`POSTGRES_DSN`). Remaining follow-ups: parent expansion and live
-Postgres validation of the pgvector adapter, the offline
-evaluation sweep (PR-D), then durable async job execution.
+`POSTGRES_DSN`), plus candidate-pool parent expansion for
+structure-aware profiles in `RetrievalService` and a live
+Postgres+pgvector integration test (`tests/integration/`, gated on
+`TEST_PGVECTOR_DSN`). PR-D adds the offline evaluation sweep
+(golden-set harness in `evaluation/` reporting Recall@k, candidate
+recall, MRR, nDCG@k, hit rate, and latency percentiles over
+`RetrievalService`, with a starter golden set in
+`tests/fixtures/golden-set.json`), and the accelerator profiler MVP
+(`profiling/`: deterministic corpus fingerprint + rules-based selector
+emitting an advisory bootstrap-general delta with rationale, via
+`agentic-rag-profile-corpus`). Remaining follow-ups: durable
+async job execution; tenant isolation enforcement (per-tenant
+namespaces/profiles with cross-tenant negative tests, DB-backed
+active-corpus manifest) and production hardening (distributed corpus
+state) remain follow-ups. Authentication (Milestone 4a/b, POC):
+deployment-selectable `AUTH_MODE` (disabled | local | oidc | api_key |
+hybrid) — Argon2id password users + HS256 JWT access/refresh rotation
+and scoped hashed API keys in an app DB (`auth/` package,
+`agentic-rag-auth` provisioning CLI), federated OIDC verification with
+just-in-time user linking, scope enforcement on query/tasks/monitoring
+endpoints, and ASSISTANT_API_KEY support in the UI. Default remains
+disabled for loopback dev compatibility. Tenant isolation core (M4c):
+per-tenant namespaces (`<base>-<slug>`), DB-stored tenant profiles and
+active-corpus manifests, tenant-aware ingestion
+(`agentic-rag-ingest --tenant-slug`) and graph routing
+(principal propagated via contextvar into workflow state), with tenant
+selection required in auth-enabled modes. Remaining at that point: telemetry
+tenant scoping, UI login flow, Postgres RLS policies. Durable async jobs (M4d):
+DB-backed jobs table + `agentic-rag-worker` (lease/heartbeat claims,
+backoff retries, terminal task errors, expired-lease reclaim, cooperative
+cancellation) with `POST /api/v1/tasks/async` (202, Idempotency-Key),
+`GET /api/v1/jobs[/{id}]`, and cancel endpoints, tenant-scoped in
+auth-enabled modes; the synchronous task path remains available.
+Hardening follow-ups since: telemetry is tenant-scoped (tenant_id column
+with in-place migration, tenant-filtered dashboard/ratings, principal
+recorded by middleware), and terminal job payloads/results are scrubbed
+after `JOB_PAYLOAD_RETENTION_DAYS` (worker-enforced purge). Final bits:
+Streamlit login flow (probe /auth/me, form login, refresh-on-401, logout;
+API-key mode unchanged), Postgres RLS policies on `document_chunks`
+(`deploy/postgres-rls.sql`, per-transaction `app.tenant_namespace` set by
+PgVectorStore; live-validated cross-namespace blocking), per-tenant/IP
+rate limiting (`RATE_LIMIT_PER_MINUTE`, stricter login throttle), a
+backup/restore runbook (`docs/runbooks/backup-restore.md`), and split
+API/UI Docker images (multi-stage targets; UI image verified at 876MB
+with no torch). Completed since: DB-backed (SQLite) shared rate limiting
+for multi-process deployments (`RATE_LIMIT_STORE=sqlite`), repeat-query-rate
+telemetry from hashed query fingerprints (ADR 0002 prerequisite — no prompt
+text stored), an ONNX embedding provider (onnxruntime + tokenizers
+mean-pooling; live-verified for the pinned e5-small export; default backend
+for e5-small), and a lightweight concurrent load-smoke script
+(`scripts/load_test.py`). Remaining: Redis/Postgres-backed limiting for true
+multi-host replicas, removing torch/sentence-transformers from the API image
+once every catalog model has an ONNX backend, formal load/security testing
+campaigns.
 

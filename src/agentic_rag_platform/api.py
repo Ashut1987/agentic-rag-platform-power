@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import hashlib
 import hmac
 import logging
 import time
@@ -8,12 +9,14 @@ from typing import List, Literal, Optional
 from uuid import uuid4
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .application.workflows import TaskExecutionError, build_task_registry
+from .auth.rate_limit import PostgresRateLimiter, RateLimiter, SqliteRateLimiter
+from .auth.service import AuthService, Principal
 from .config import load_settings
 from .domain.tasks import (
     SourceCitation,
@@ -22,6 +25,7 @@ from .domain.tasks import (
 )
 from .observability.tracing import init_tracing, trace_span
 from .retrieval.graph import ProductionAgentGraph
+from .storage.jobs import JobRecord, JobStore
 from .storage.request_metrics import (
     initialize_metrics_store,
     prune_metrics,
@@ -88,6 +92,9 @@ async def lifespan(application: FastAPI):
             worst_case,
         )
     application.state.request_timeout = request_timeout
+    if settings.auth_mode != "disabled":
+        AuthService(settings)  # initializes the app DB schema at startup
+    JobStore(settings.app_db_file).init_db()
     if not settings.monitoring_api_key:
         logger.warning(
             "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
@@ -116,15 +123,21 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Tenant-Id"],
 )
 
 TRACKED_ROUTES = {"/api/v1/query", "/api/v1/tasks"}
 
 
-async def _record_request_safely(*args) -> None:
+def _query_hash(text: str) -> str:
+    """Stable fingerprint of a normalized question (never store raw text)."""
+    normalized = " ".join(text.lower().split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+async def _record_request_safely(*args, **kwargs) -> None:
     try:
-        await run_in_threadpool(record_request, *args)
+        await run_in_threadpool(record_request, *args, **kwargs)
     except Exception as error:
         logger.warning(
             "Request metrics could not be recorded (%s).",
@@ -158,6 +171,8 @@ async def collect_request_metrics(request: Request, call_next):
                 getattr(request.state, "citation_count", None),
                 getattr(request.state, "critic_passed", None),
                 getattr(request.state, "task_type", None),
+                tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
+                query_hash=getattr(request.state, "query_hash", None),
             )
             raise
 
@@ -171,6 +186,8 @@ async def collect_request_metrics(request: Request, call_next):
             getattr(request.state, "citation_count", None),
             getattr(request.state, "critic_passed", None),
             getattr(request.state, "task_type", None),
+            tenant_id=getattr(getattr(request.state, "principal", None), "tenant_id", None),
+            query_hash=getattr(request.state, "query_hash", None),
         )
         response.headers["X-Request-ID"] = request_id
         return response
@@ -219,6 +236,159 @@ class FeedbackRequest(BaseModel):
     rating: Literal["up", "down"]
 
 
+# --- Authentication (Milestone 4) -------------------------------------------
+
+
+def get_principal(request: Request) -> Principal:
+    settings = load_settings()
+    if settings.auth_mode == "disabled":
+        principal = Principal.anonymous()
+        state = getattr(request, "state", None)
+        if state is not None:
+            state.principal = principal
+        return principal
+    service = AuthService(settings)
+    try:
+        principal = service.resolve_principal(
+            request.headers, tenant_header=request.headers.get("X-Tenant-Id")
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail="Forbidden.") from error
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail="Authentication required.") from error
+    state = getattr(request, "state", None)
+    if state is not None:
+        state.principal = principal
+    return principal
+
+
+_rate_limiter = RateLimiter()
+_sqlite_limiters: dict = {}
+
+
+def _get_limiter(settings) -> object:
+    store = getattr(settings, "rate_limit_store", "memory")
+    if store == "sqlite":
+        key = str(settings.app_db_file)
+        if key not in _sqlite_limiters:
+            _sqlite_limiters[key] = SqliteRateLimiter(settings.app_db_file)
+        return _sqlite_limiters[key]
+    if store == "postgres":
+        key = f"postgres:{settings.postgres_dsn}"
+        if key not in _sqlite_limiters:
+            _sqlite_limiters[key] = PostgresRateLimiter(settings.postgres_dsn)
+        return _sqlite_limiters[key]
+    return _rate_limiter
+
+
+def require_scopes(*scopes: str):
+    def dep(
+        principal: Principal = Depends(get_principal),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> Principal:
+        if "*" in principal.scopes or set(scopes) <= set(principal.scopes):
+            settings = load_settings()
+            limit = settings.rate_limit_requests_per_minute
+            if limit > 0 and request is not None:
+                identity = principal.tenant_id or principal.user_id or "anonymous"
+                if not _get_limiter(settings).allow(f"{identity}:{request.url.path}", limit):
+                    raise HTTPException(status_code=429, detail="Rate limit exceeded.")
+            return principal
+        raise HTTPException(status_code=403, detail="Insufficient scopes.")
+
+    return dep
+
+
+def _require_tenant(principal: Principal) -> None:
+    """Tenant-scoped endpoints need a resolved tenant in auth-enabled modes."""
+    if load_settings().auth_mode == "disabled":
+        return
+    if not principal.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Tenant selection required (X-Tenant-Id header or single-membership account).",
+        )
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1, max_length=500)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user_id: str
+
+
+class MeResponse(BaseModel):
+    user_id: Optional[str]
+    email: Optional[str]
+    tenant_id: Optional[str]
+    tenant_slug: Optional[str]
+    roles: List[str]
+    scopes: List[str]
+    auth_type: str
+
+
+def _auth_service_or_503() -> AuthService:
+    settings = load_settings()
+    if settings.auth_mode == "disabled":
+        raise HTTPException(status_code=503, detail="Authentication is disabled.")
+    return AuthService(settings)
+
+
+@app.post("/auth/login", response_model=TokenResponse)
+def login(payload: LoginRequest):
+    settings = load_settings()
+    limit = settings.rate_limit_requests_per_minute
+    if limit > 0 and not _get_limiter(settings).allow(
+        f"login:{payload.email.lower()}", min(limit, 10)
+    ):
+        raise HTTPException(status_code=429, detail="Too many login attempts.")
+    try:
+        return _auth_service_or_503().authenticate_password(payload.email, payload.password)
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail="Invalid email or password.") from error
+
+
+@app.post("/auth/refresh", response_model=TokenResponse)
+def refresh(payload: RefreshRequest):
+    try:
+        return _auth_service_or_503().refresh(payload.refresh_token)
+    except ValueError as error:
+        raise HTTPException(status_code=401, detail="Invalid refresh token.") from error
+
+
+@app.post("/auth/logout")
+def logout(payload: RefreshRequest):
+    _auth_service_or_503().logout(payload.refresh_token)
+    return {"status": "revoked"}
+
+
+@app.get("/auth/me", response_model=MeResponse)
+def me(principal: Principal = Depends(get_principal)):
+    return MeResponse(
+        user_id=principal.user_id,
+        email=principal.email,
+        tenant_id=principal.tenant_id,
+        tenant_slug=principal.tenant_slug,
+        roles=principal.roles,
+        scopes=sorted(principal.scopes),
+        auth_type=principal.auth_type,
+    )
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -237,7 +407,13 @@ async def readiness(request: Request):
 
 
 @app.post("/api/v1/query", response_model=QueryResponse)
-async def query_agent_endpoint(request: QueryRequest, http_request: Request):
+async def query_agent_endpoint(
+    request: QueryRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
+    _require_tenant(_principal)
+    http_request.state.query_hash = _query_hash(request.query)
     try:
         with trace_span(
             "query.execute",
@@ -253,6 +429,14 @@ async def query_agent_endpoint(request: QueryRequest, http_request: Request):
                         "document_type": request.document_type,
                         "source": request.source,
                         "loop_count": 0,
+                        **(
+                            {
+                                "tenant_id": _principal.tenant_id,
+                                "tenant_slug": _principal.tenant_slug,
+                            }
+                            if _principal.tenant_id
+                            else {}
+                        ),
                     }
                 ),
                 timeout=http_request.app.state.request_timeout,
@@ -300,8 +484,23 @@ async def query_agent_endpoint(request: QueryRequest, http_request: Request):
 
 
 def require_monitoring_key(request: Request) -> None:
-    """Gate monitoring endpoints behind MONITORING_API_KEY when configured (M10)."""
-    expected = load_settings().monitoring_api_key
+    """Gate monitoring endpoints.
+
+    Auth-enabled modes: a principal with the ``monitor:read`` scope or an
+    owner/admin role. Disabled mode preserves the legacy shared
+    MONITORING_API_KEY behaviour (M10).
+    """
+    settings = load_settings()
+    if settings.auth_mode != "disabled":
+        principal = get_principal(request)
+        if (
+            "*" in principal.scopes
+            or "monitor:read" in principal.scopes
+            or {"owner", "admin"} & set(principal.roles)
+        ):
+            return
+        raise HTTPException(status_code=403, detail="Monitoring scope required.")
+    expected = settings.monitoring_api_key
     if not expected:
         return
     provided = request.headers.get("X-API-Key", "")
@@ -309,20 +508,42 @@ def require_monitoring_key(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Monitoring API key required.")
 
 
+def _principal_tenant_id(http_request: Request) -> Optional[str]:
+    if load_settings().auth_mode == "disabled":
+        return None
+    principal = getattr(http_request.state, "principal", None)
+    return principal.tenant_id if principal is not None else None
+
+
 @app.get("/api/v1/monitoring/summary", dependencies=[Depends(require_monitoring_key)])
-def monitoring_summary(days: int = Query(default=7, ge=1, le=90)):
-    return read_dashboard_metrics(days=days)
+def monitoring_summary(http_request: Request, days: int = Query(default=7, ge=1, le=90)):
+    return read_dashboard_metrics(days=days, tenant_id=_principal_tenant_id(http_request))
 
 
 @app.post("/api/v1/monitoring/ratings", dependencies=[Depends(require_monitoring_key)])
-def submit_feedback(request: FeedbackRequest):
-    if not record_rating(request.request_id, request.rating):
+def submit_feedback(request: FeedbackRequest, http_request: Request):
+    if not record_rating(
+        request.request_id,
+        request.rating,
+        tenant_id=_principal_tenant_id(http_request),
+    ):
         raise HTTPException(status_code=404, detail="Query request was not found.")
     return {"status": "saved"}
 
 
 @app.post("/api/v1/tasks", response_model=TaskResponse)
-async def execute_task_endpoint(request: TaskRequest, http_request: Request):
+async def execute_task_endpoint(
+    request: TaskRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
+    _require_tenant(_principal)
+    _task_query = getattr(request, "query", None)
+    http_request.state.query_hash = _query_hash(
+        _task_query
+        if _task_query is not None
+        else "; ".join([*getattr(request, "sources", []), *getattr(request, "criteria", [])])
+    )
     http_request.state.task_type = request.task_type
     try:
         with trace_span(
@@ -334,7 +555,7 @@ async def execute_task_endpoint(request: TaskRequest, http_request: Request):
             },
         ):
             response = await asyncio.wait_for(
-                http_request.app.state.task_registry.execute(request),
+                http_request.app.state.task_registry.execute(request, principal=_principal),
                 timeout=http_request.app.state.request_timeout,
             )
     except asyncio.TimeoutError:
@@ -355,6 +576,105 @@ async def execute_task_endpoint(request: TaskRequest, http_request: Request):
     http_request.state.citation_count = len(response.sources)
     http_request.state.critic_passed = response.critic_passed
     return response
+
+
+# --- Durable async jobs (Milestone 4d) ---------------------------------------
+
+
+class JobResponse(BaseModel):
+    id: str
+    status: str
+    task_type: str
+    tenant_id: Optional[str]
+    tenant_slug: Optional[str]
+    idempotency_key: Optional[str]
+    attempts: int
+    max_attempts: int
+    error: Optional[str]
+    result: Optional[dict]
+    cancel_requested: bool
+    created_at: str
+    started_at: Optional[str]
+    finished_at: Optional[str]
+
+
+def _job_store() -> JobStore:
+    store = JobStore(load_settings().app_db_file)
+    store.init_db()
+    return store
+
+
+def _job_response(record: JobRecord) -> JobResponse:
+    return JobResponse(
+        id=record.id,
+        status=record.status,
+        task_type=record.task_type,
+        tenant_id=record.tenant_id,
+        tenant_slug=record.tenant_slug,
+        idempotency_key=record.idempotency_key,
+        attempts=record.attempts,
+        max_attempts=record.max_attempts,
+        error=record.error,
+        result=record.result,
+        cancel_requested=record.cancel_requested,
+        created_at=record.created_at,
+        started_at=record.started_at,
+        finished_at=record.finished_at,
+    )
+
+
+@app.post("/api/v1/tasks/async", response_model=JobResponse, status_code=202)
+def submit_task_job(
+    request: TaskRequest,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
+    _require_tenant(_principal)
+    record, _created = _job_store().enqueue(
+        task_type=request.task_type,
+        payload=request.model_dump(mode="json"),
+        tenant_id=_principal.tenant_id,
+        tenant_slug=_principal.tenant_slug,
+        user_id=_principal.user_id,
+        email=_principal.email,
+        idempotency_key=idempotency_key,
+    )
+    return _job_response(record)
+
+
+@app.get("/api/v1/jobs", response_model=List[JobResponse])
+def list_task_jobs(
+    limit: int = Query(default=50, ge=1, le=200),
+    status: Optional[str] = Query(default=None),
+    _principal: Principal = Depends(require_scopes("tasks:read")),
+):
+    _require_tenant(_principal)
+    records = _job_store().list_jobs(tenant_id=_principal.tenant_id, status=status, limit=limit)
+    return [_job_response(record) for record in records]
+
+
+@app.get("/api/v1/jobs/{job_id}", response_model=JobResponse)
+def get_task_job(
+    job_id: str,
+    _principal: Principal = Depends(require_scopes("tasks:read")),
+):
+    _require_tenant(_principal)
+    record = _job_store().get(job_id, tenant_id=_principal.tenant_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return _job_response(record)
+
+
+@app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse)
+def cancel_task_job(
+    job_id: str,
+    _principal: Principal = Depends(require_scopes("tasks:create")),
+):
+    _require_tenant(_principal)
+    record = _job_store().request_cancel(job_id, tenant_id=_principal.tenant_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return _job_response(record)
 
 
 def main() -> None:

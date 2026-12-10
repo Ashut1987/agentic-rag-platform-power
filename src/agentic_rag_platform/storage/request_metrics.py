@@ -39,6 +39,14 @@ def prune_metrics(path: Optional[Path] = None, retention_days: int = RETENTION_D
         return deleted
 
 
+def _ensure_columns(connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(request_metrics)")}
+    if columns and "tenant_id" not in columns:
+        connection.execute("ALTER TABLE request_metrics ADD COLUMN tenant_id TEXT")
+    if columns and "query_hash" not in columns:
+        connection.execute("ALTER TABLE request_metrics ADD COLUMN query_hash TEXT")
+
+
 def initialize_metrics_store(path: Optional[Path] = None) -> None:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)).isoformat()
     with closing(_connect(path)) as connection:
@@ -56,14 +64,20 @@ def initialize_metrics_store(path: Optional[Path] = None) -> None:
                 citation_count INTEGER,
                 critic_passed INTEGER,
                 task_type TEXT,
+                tenant_id TEXT,
+                query_hash TEXT,
                 rating TEXT CHECK (rating IS NULL OR rating IN ('up', 'down')),
                 CHECK (critic_passed IS NULL OR critic_passed IN (0, 1))
             )
             """
         )
+        _ensure_columns(connection)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_request_metrics_occurred_at "
             "ON request_metrics(occurred_at)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_metrics_tenant ON request_metrics(tenant_id)"
         )
         connection.execute("DELETE FROM request_metrics WHERE occurred_at < ?", (cutoff,))
         connection.commit()
@@ -80,18 +94,23 @@ def record_request(
     critic_passed: Optional[bool] = None,
     task_type: Optional[str] = None,
     path: Optional[Path] = None,
+    *,
+    tenant_id: Optional[str] = None,
+    query_hash: Optional[str] = None,
 ) -> None:
     if not math.isfinite(latency_ms) or latency_ms < 0:
         raise ValueError("Request latency must be a finite non-negative number.")
 
     occurred_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(path)) as connection:
+        _ensure_columns(connection)
         connection.execute(
             """
             INSERT INTO request_metrics (
                 request_id, occurred_at, method, route, status_code, latency_ms,
-                retrieved_chunks, citation_count, critic_passed, task_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                retrieved_chunks, citation_count, critic_passed, task_type, tenant_id,
+                query_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 request_id,
@@ -104,29 +123,45 @@ def record_request(
                 citation_count,
                 None if critic_passed is None else int(critic_passed),
                 task_type,
+                tenant_id,
+                query_hash,
             ),
         )
         connection.commit()
 
 
-def record_rating(request_id: str, rating: str, path: Optional[Path] = None) -> bool:
+def record_rating(
+    request_id: str,
+    rating: str,
+    path: Optional[Path] = None,
+    *,
+    tenant_id: Optional[str] = None,
+) -> bool:
     if rating not in {"up", "down"}:
         raise ValueError("Rating must be 'up' or 'down'.")
 
     with closing(_connect(path)) as connection:
+        _ensure_columns(connection)
         cursor = connection.execute(
             """
             UPDATE request_metrics
             SET rating = ?
             WHERE request_id = ? AND route = '/api/v1/query'
+              AND (? IS NULL OR tenant_id IS ?)
             """,
-            (rating, request_id),
+            (rating, request_id, tenant_id, tenant_id),
         )
         connection.commit()
         return cursor.rowcount == 1
 
 
-def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path] = None) -> dict:
+def read_dashboard_metrics(
+    days: int = 7,
+    limit: int = 100,
+    path: Optional[Path] = None,
+    *,
+    tenant_id: Optional[str] = None,
+) -> dict:
     if not 1 <= days <= RETENTION_DAYS:
         raise ValueError(f"days must be between 1 and {RETENTION_DAYS}.")
     if not 1 <= limit <= 500:
@@ -134,6 +169,7 @@ def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path]
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     with closing(_connect(path)) as connection:
+        _ensure_columns(connection)
         agg = connection.execute(
             """
             SELECT COUNT(*) AS total,
@@ -147,15 +183,23 @@ def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path]
                    COALESCE(SUM(rating = 'up'), 0) AS positive,
                    COALESCE(SUM(rating = 'down'), 0) AS negative
             FROM request_metrics
-            WHERE occurred_at >= ?
+            WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             """,
-            (cutoff,),
+            (cutoff, tenant_id, tenant_id),
+        ).fetchone()
+        repeat_row = connection.execute(
+            "SELECT COUNT(*) AS hashed, COUNT(DISTINCT query_hash) AS distinct_hashes"
+            " FROM request_metrics"
+            " WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)"
+            " AND query_hash IS NOT NULL",
+            (cutoff, tenant_id, tenant_id),
         ).fetchone()
         latencies = [
             row[0]
             for row in connection.execute(
-                "SELECT latency_ms FROM request_metrics WHERE occurred_at >= ?",
-                (cutoff,),
+                "SELECT latency_ms FROM request_metrics"
+                " WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)",
+                (cutoff, tenant_id, tenant_id),
             ).fetchall()
         ]
         daily_rows = connection.execute(
@@ -167,22 +211,23 @@ def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path]
                    COALESCE(SUM(rating = 'up'), 0) AS positive_feedback,
                    COALESCE(SUM(rating = 'down'), 0) AS negative_feedback
             FROM request_metrics
-            WHERE occurred_at >= ?
+            WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             GROUP BY substr(occurred_at, 1, 10)
             ORDER BY date
             """,
-            (cutoff,),
+            (cutoff, tenant_id, tenant_id),
         ).fetchall()
         recent_rows = connection.execute(
             """
             SELECT request_id, occurred_at, method, route, status_code, latency_ms,
-                   retrieved_chunks, citation_count, critic_passed, task_type, rating
+                   retrieved_chunks, citation_count, critic_passed, task_type, rating, tenant_id,
+                   query_hash
             FROM request_metrics
-            WHERE occurred_at >= ?
+            WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             ORDER BY occurred_at DESC
             LIMIT ?
             """,
-            (cutoff, limit),
+            (cutoff, tenant_id, tenant_id, limit),
         ).fetchall()
 
     sorted_latencies = sorted(latencies)
@@ -213,6 +258,11 @@ def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path]
         ),
         "positive_feedback": agg["positive"],
         "negative_feedback": agg["negative"],
+        "repeat_query_rate_pct": (
+            round((1 - repeat_row["distinct_hashes"] / repeat_row["hashed"]) * 100, 1)
+            if repeat_row["hashed"]
+            else None
+        ),
     }
 
     recent_requests = [
@@ -228,6 +278,8 @@ def read_dashboard_metrics(days: int = 7, limit: int = 100, path: Optional[Path]
             "critic_passed": (None if row["critic_passed"] is None else bool(row["critic_passed"])),
             "task_type": row["task_type"],
             "rating": row["rating"],
+            "tenant_id": row["tenant_id"],
+            "query_hash": row["query_hash"],
         }
         for row in recent_rows
     ]

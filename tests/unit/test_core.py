@@ -303,7 +303,7 @@ class LazyEmbeddingsTests(unittest.TestCase):
             return FakeDelegate()
 
         with patch(
-            "agentic_rag_platform.retrieval.embeddings.HuggingFaceEmbeddings",
+            "langchain_huggingface.HuggingFaceEmbeddings",
             side_effect=fake_factory,
         ):
             embeddings = LazyHuggingFaceEmbeddings(model_name="fake-model")
