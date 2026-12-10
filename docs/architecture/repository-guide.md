@@ -120,6 +120,7 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `docs/security/threat-model.md` | Assets, trust boundaries, threats, mitigations, explicit non-claims |
 | `docs/runbooks/poc-demo.md` | Build, deploy, verify, and present a local POC |
 | `docs/runbooks/backup-restore.md` | Backup and restore procedures for pilot data |
+| `docs/reports/sample-evaluation-report.md` | Stamped sample evaluation report over the synthetic demo corpus |
 | `.github/workflows/ci.yml` | Python-version matrix, lint, tests, package checks, container configuration validation |
 | `.github/workflows/security.yml` | Dependency review/audit, Bandit, secret scanning, container scanning |
 | `.github/workflows/codeql.yml` | CodeQL analysis |

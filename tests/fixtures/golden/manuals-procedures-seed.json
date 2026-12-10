@@ -1,0 +1,64 @@
+{
+  "questions": [
+    {
+      "id": "man-apply-annual-leave",
+      "question": "How far in advance should annual leave normally be applied for?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus; step/sequence questions target the demo policy corpus."
+    },
+    {
+      "id": "man-expense-claim-steps",
+      "question": "What happens to an expense claim approved after the 25th of the month?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-confirmation-process",
+      "question": "Who conducts the confirmation review and how is confirmation communicated?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-learning-benefit-steps",
+      "question": "What approval and paperwork does using the learning benefit require?",
+      "expected_sources": ["sample-corpus/employee-handbook.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-password-manager-step",
+      "question": "Where must passwords be stored according to the procedure?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-incident-report-steps",
+      "question": "Through which channels must a suspected incident be reported within one hour?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-device-encryption-step",
+      "question": "What encryption and screen-lock settings must laptops have?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-confidential-data-handling",
+      "question": "How must confidential data not be sent under the handling rules?",
+      "expected_sources": ["sample-corpus/it-security-policy.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-upgrade-procedure",
+      "question": "What backup and downtime does the standard upgrade path to 4.2 involve?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    },
+    {
+      "id": "man-export-workaround-steps",
+      "question": "What are the two workaround options for large exports timing out?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative procedures manual corpus."
+    }
+  ]
+}

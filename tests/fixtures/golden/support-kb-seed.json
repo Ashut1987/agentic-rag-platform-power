@@ -1,0 +1,76 @@
+{
+  "questions": [
+    {
+      "id": "sk-export-size-limit",
+      "question": "Which exports may time out in the browser in version 4.2?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus; known-issue questions target the demo release notes."
+    },
+    {
+      "id": "sk-webhook-duplicates",
+      "question": "Can webhook notifications be delivered more than once and how should receivers treat them?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-dark-mode-limitation",
+      "question": "Where is dark mode not yet applied in version 4.2?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-41-timeout-fix",
+      "question": "What intermittent timeout defect was fixed in version 4.1?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-date-filter-defect",
+      "question": "What date-filter defect was fixed in version 4.2 and for which users?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-api-rate-limit-42",
+      "question": "What is the API rate limit for enterprise workspaces in version 4.2?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-rollback-retention",
+      "question": "How long is the previous version package retained for rollback after upgrading?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-end-of-support",
+      "question": "What happens after a version reaches end of support?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-export-ticket-share",
+      "question": "What share of support ticket volume related to exports in Q3 FY2027?",
+      "expected_sources": ["sample-corpus/quarterly-business-review.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-csat-responses",
+      "question": "How many responses produced the 4.6 customer satisfaction score?",
+      "expected_sources": ["sample-corpus/quarterly-business-review.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-saml-enterprise",
+      "question": "Which feature was added for enterprise workspaces in version 4.1?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    },
+    {
+      "id": "sk-bulk-import-validation",
+      "question": "How does bulk user import validate data in version 4.1?",
+      "expected_sources": ["sample-corpus/product-release-notes.txt"],
+      "notes": "Archetype seed set: pending a representative support-KB corpus."
+    }
+  ]
+}

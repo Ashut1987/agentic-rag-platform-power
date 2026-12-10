@@ -2,6 +2,7 @@ import hashlib
 import math
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from agentic_rag_platform.domain.profiles import bootstrap_general_profile
 from agentic_rag_platform.evaluation.models import GoldenQuestion, GoldenSet
@@ -9,7 +10,11 @@ from agentic_rag_platform.evaluation.runner import (
     EvaluationRunner,
     ndcg_at_k,
     recall_at_k,
+    recall_below_threshold,
     reciprocal_rank,
+)
+from agentic_rag_platform.evaluation.runner import (
+    main as evaluation_main,
 )
 from agentic_rag_platform.retrieval.service import RetrievalService
 
@@ -150,8 +155,66 @@ class EvaluationRunnerTests(unittest.IsolatedAsyncioTestCase):
         path = Path(__file__).resolve().parents[1] / "fixtures" / "golden-set.json"
         golden = GoldenSet.model_validate(json.loads(path.read_text(encoding="utf-8")))
 
-        self.assertGreaterEqual(len(golden.questions), 6)
+        self.assertGreaterEqual(len(golden.questions), 30)
         self.assertTrue(all(q.expected_sources for q in golden.questions))
+        ids = [q.id for q in golden.questions]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_seed_golden_sets_meet_minimums(self):
+        import json
+        from pathlib import Path
+
+        seed_dir = Path(__file__).resolve().parents[1] / "fixtures" / "golden"
+        seed_files = sorted(seed_dir.glob("*.json"))
+        self.assertGreaterEqual(len(seed_files), 3)
+        for path in seed_files:
+            golden = GoldenSet.model_validate(json.loads(path.read_text(encoding="utf-8")))
+            self.assertGreaterEqual(len(golden.questions), 10, path.name)
+            ids = [q.id for q in golden.questions]
+            self.assertEqual(len(ids), len(set(ids)), path.name)
+            self.assertTrue(all(q.expected_sources for q in golden.questions), path.name)
+
+    def test_fail_under_recall_gate(self):
+        report = {"metrics": {"recall_at_k": 0.4}}
+        self.assertTrue(recall_below_threshold(report, 0.5))
+        self.assertFalse(recall_below_threshold(report, 0.4))
+
+        class FakeRunner:
+            async def evaluate(self, _questions):
+                return {
+                    "profile_id": "bootstrap-general",
+                    "k": 5,
+                    "question_count": 1,
+                    "metrics": {"recall_at_k": 0.4},
+                    "latency_ms": {"mean": 1.0, "p50": 1.0, "p95": 1.0},
+                    "questions": [],
+                }
+
+        with (
+            patch(
+                "agentic_rag_platform.evaluation.runner._build_runner",
+                return_value=FakeRunner(),
+            ),
+            patch(
+                "sys.argv",
+                ["agentic-rag-evaluate", "--limit", "1", "--fail-under-recall", "0.5"],
+            ),
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                evaluation_main()
+            self.assertEqual(caught.exception.code, 1)
+
+        with (
+            patch(
+                "agentic_rag_platform.evaluation.runner._build_runner",
+                return_value=FakeRunner(),
+            ),
+            patch(
+                "sys.argv",
+                ["agentic-rag-evaluate", "--limit", "1", "--fail-under-recall", "0.3"],
+            ),
+        ):
+            evaluation_main()  # passes the gate: no SystemExit
 
 
 if __name__ == "__main__":
