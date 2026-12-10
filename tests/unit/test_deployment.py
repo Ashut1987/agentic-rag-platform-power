@@ -37,9 +37,8 @@ class EffectiveEnvTests(unittest.TestCase):
         self.assertTrue(notes)
 
     def test_merge_process_secrets_overlays_secret_keys_only(self):
-        with patch.dict(
-            os.environ, {"AUTH_JWT_SECRET": "from-process-env"}, clear=False  # pragma: allowlist secret
-        ):
+        process_env = {"AUTH_JWT_SECRET": "from-process-env"}  # pragma: allowlist secret
+        with patch.dict(os.environ, process_env, clear=False):
             merged = deployment.merge_process_secrets(
                 {"AUTH_JWT_SECRET": "from-file", "AUTH_MODE": "local"}  # pragma: allowlist secret
             )
