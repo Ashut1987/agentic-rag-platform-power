@@ -60,6 +60,29 @@ def _dsn_password(dsn: str) -> str:
     return parts[1].split(":", 1)[1].split("@", 1)[0]
 
 
+SECRET_ENV_KEYS = (
+    "AUTH_JWT_SECRET",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_DSN",
+    "POSTGRES_OWNER_DSN",
+    "LOCAL_MODEL_API_KEY",
+    "PINECONE_API_KEY",
+)
+
+
+def merge_process_secrets(values: Dict[str, str]) -> Dict[str, str]:
+    """Overlay secret-bearing keys from the process environment.
+
+    Lets CI/tests inject generated secrets without ever writing them to
+    an env file on disk; explicit process env wins for secret keys only.
+    """
+    merged = dict(values)
+    for key in SECRET_ENV_KEYS:
+        if os.environ.get(key):
+            merged[key] = os.environ[key]
+    return merged
+
+
 def build_effective_env(
     values: Dict[str, str], stake_env: Optional[Dict[str, str]] = None
 ) -> Tuple[Dict[str, str], List[str]]:
@@ -387,7 +410,7 @@ def start_accelerator(
             f"Env file {env_file} not found. Copy .env.example to .env and set "
             "AUTH_MODE/AUTH_JWT_SECRET/POSTGRES_* values, then rerun."
         )
-    values = load_env_file(env_file)
+    values = merge_process_secrets(load_env_file(env_file))
     effective, notes = build_effective_env(values, stake_env)
     effective.update(extra_env or {})
     facts = validate_env(effective)
@@ -577,21 +600,25 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
     globex_pw = secrets.token_urlsafe(14)
     model_key = "ci-fake-" + secrets.token_hex(8)
     fake_port = 11436
-    env_values = {
-        "PINECONE_API_KEY": "",
-        "VECTOR_STORE": "pgvector",
+    # Secrets live only in the process environment (merged over the env
+    # file by merge_process_secrets); the file on disk carries public
+    # wiring only and is safe to leave in the CI workspace.
+    secret_values = {
         "POSTGRES_DSN": f"postgresql://rag_app:{app_pw}@postgres:5432/agentic_rag",
         "POSTGRES_OWNER_DSN": f"postgresql://rag_owner:{owner_pw}@postgres:5432/agentic_rag",
         "POSTGRES_PASSWORD": super_pw,
+        "AUTH_JWT_SECRET": jwt_secret,
+        "LOCAL_MODEL_API_KEY": model_key,
+    }
+    public_values = {
+        "VECTOR_STORE": "pgvector",
         "POSTGRES_DB": "agentic_rag",
         "AUTH_MODE": "local",
         "DEPLOYMENT_PROFILE": "accelerator",
-        "AUTH_JWT_SECRET": jwt_secret,
         "RATE_LIMIT_PER_MINUTE": "120",
         "RATE_LIMIT_STORE": "postgres",
         "JOB_PAYLOAD_RETENTION_DAYS": "7",
         "LOCAL_MODEL_BASE_URL": f"http://host.docker.internal:{fake_port}/v1",
-        "LOCAL_MODEL_API_KEY": model_key,
         "GENERATOR_MODEL": "fake-model",
         "CRITIC_MODEL": "fake-model",
         "LLM_TIMEOUT_SECONDS": "60",
@@ -600,8 +627,9 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
         "MAX_QUERY_REWRITES": "0",
         "RETRIEVAL_PROFILE": "bootstrap-general",
     }
-    serialized_env = "".join(f"{key}={value}\n" for key, value in env_values.items())
-    # codeql[py/clear-text-storage-sensitive-data]
+    _previous_secrets = {key: os.environ.get(key) for key in secret_values}
+    os.environ.update(secret_values)
+    serialized_env = "".join(f"{key}={value}\n" for key, value in public_values.items())
     env_file.write_text(serialized_env, encoding="utf-8")
     # Ephemeral compose project: fresh volumes every run, so seeded users,
     # role passwords, and corpora are exactly the generated ones (this is
@@ -624,7 +652,7 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
             build=True,
             extra_env=project_env,
         )
-        effective, _ = build_effective_env(load_env_file(env_file))
+        effective, _ = build_effective_env(merge_process_secrets(load_env_file(env_file)))
         effective.update(project_env)
         seed_tenant(env_file, compose_file, effective, "globex")
         seed_user(env_file, compose_file, effective, "owner@acme.test", acme_pw, "acme", "owner")
@@ -650,6 +678,11 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
         raise
     finally:
         fake.terminate()
+        for key, previous in _previous_secrets.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
         with contextlib.suppress(Exception):
             # -v is safe here: the project is ephemeral and uniquely named.
             run_compose(

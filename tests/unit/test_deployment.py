@@ -36,6 +36,14 @@ class EffectiveEnvTests(unittest.TestCase):
         self.assertEqual(effective["RATE_LIMIT_STORE"], "postgres")
         self.assertTrue(notes)
 
+    def test_merge_process_secrets_overlays_secret_keys_only(self):
+        with patch.dict(os.environ, {"AUTH_JWT_SECRET": "from-process-env"}, clear=False):
+            merged = deployment.merge_process_secrets(
+                {"AUTH_JWT_SECRET": "from-file", "AUTH_MODE": "local"}
+            )
+        self.assertEqual(merged["AUTH_JWT_SECRET"], "from-process-env")
+        self.assertEqual(merged["AUTH_MODE"], "local")
+
     def test_refuses_default_model_key(self):
         with self.assertRaises(deployment.DeploymentError):
             deployment.build_effective_env(

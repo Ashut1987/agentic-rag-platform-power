@@ -146,7 +146,8 @@ class OnboardRun:
             raise OnboardError(f"env file not found: {self.config.env_file}")
         stake_env = stake_file_to_env(self.config.stake_file) if self.config.stake_file else None
         self.effective, notes = deployment.build_effective_env(
-            deployment.load_env_file(self.config.env_file), stake_env
+            deployment.merge_process_secrets(deployment.load_env_file(self.config.env_file)),
+            stake_env,
         )
         self.facts = deployment.validate_env(self.effective)
         deployment.probe_model_endpoint(
