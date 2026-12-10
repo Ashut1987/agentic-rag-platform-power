@@ -43,20 +43,19 @@ class OnboardTests(unittest.TestCase):
         )
         self.work_dir = root / "work"
         self.env_file = root / ".env"
-        self.env_file.write_text(
-            "\n".join(  # codeql[py/clear-text-storage-sensitive-data]
-                [
-                    "AUTH_MODE=local",
-                    f"AUTH_JWT_SECRET={JWT_SECRET}",
-                    "POSTGRES_PASSWORD=strong-pg-pw",
-                    "POSTGRES_OWNER_DSN=postgresql://rag_owner:owner-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
-                    "POSTGRES_DSN=postgresql://rag_app:app-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
-                    "LOCAL_MODEL_API_KEY=pilot-key",
-                    "LOCAL_MODEL_BASE_URL=http://host.docker.internal:11435/v1",
-                ]
-            ),
-            encoding="utf-8",
+        env_lines = "\n".join(
+            [
+                "AUTH_MODE=local",
+                f"AUTH_JWT_SECRET={JWT_SECRET}",
+                "POSTGRES_PASSWORD=strong-pg-pw",
+                "POSTGRES_OWNER_DSN=postgresql://rag_owner:owner-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
+                "POSTGRES_DSN=postgresql://rag_app:app-pw@postgres:5432/agentic_rag",  # pragma: allowlist secret
+                "LOCAL_MODEL_API_KEY=pilot-key",
+                "LOCAL_MODEL_BASE_URL=http://host.docker.internal:11435/v1",
+            ]
         )
+        # codeql[py/clear-text-storage-sensitive-data]
+        self.env_file.write_text(env_lines, encoding="utf-8")
         self._patches = [
             patch.object(onboarding.deployment, "probe_model_endpoint", lambda url: None),
             patch.object(onboarding.deployment, "ensure_postgres", lambda *a, **k: None),

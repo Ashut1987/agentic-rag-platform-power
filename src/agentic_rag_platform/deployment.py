@@ -600,12 +600,9 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
         "MAX_QUERY_REWRITES": "0",
         "RETRIEVAL_PROFILE": "bootstrap-general",
     }
-    env_file.write_text(
-        "".join(
-            f"{key}={value}\n" for key, value in env_values.items()
-        ),  # codeql[py/clear-text-storage-sensitive-data]
-        encoding="utf-8",
-    )
+    serialized_env = "".join(f"{key}={value}\n" for key, value in env_values.items())
+    # codeql[py/clear-text-storage-sensitive-data]
+    env_file.write_text(serialized_env, encoding="utf-8")
     # Ephemeral compose project: fresh volumes every run, so seeded users,
     # role passwords, and corpora are exactly the generated ones (this is
     # what a fresh GitHub runner gets, and keeps local dev volumes intact).
