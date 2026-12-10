@@ -5,6 +5,10 @@ workflows support retrieval-grounded answers, structured extraction, and
 document comparison. They reuse one configured local OpenAI-compatible model
 endpoint and execute sequentially; they do not load a separate model per agent.
 
+> **License:** © 2026 Ashutosh Tiwari. All rights reserved — see
+> [NOTICE](./NOTICE). Viewing for evaluation is welcome; reuse requires
+> written permission.
+
 ## Repository structure
 
 ```text
