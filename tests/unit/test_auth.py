@@ -147,6 +147,47 @@ class OidcModeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             service.authenticate_password("person@acme.test", "unused-pw")
 
+    def test_oidc_unverified_email_rejected_only_when_required(self):
+        user = self.store.create_user("person@acme.test", hash_password("unused-pw"))
+        self.store.set_membership(user.id, self.tenant_record.id, "reader")
+
+        strict_settings = _settings(
+            self._tmp.name, mode="oidc", oidc_require_email_verified=True
+        )
+
+        class UnverifiedVerifier:
+            def verify(self, _token):
+                return {
+                    "sub": "oidc-sub-1",
+                    "email": "person@acme.test",
+                    "email_verified": False,
+                }
+
+        strict = AuthService(strict_settings, oidc_verifier=UnverifiedVerifier())
+        with self.assertRaises(ValueError):
+            strict.principal_from_bearer("any-token")
+        self.assertIsNone(self.store.get_user_by_external("oidc", "oidc-sub-1"))
+
+        class VerifiedVerifier:
+            def verify(self, _token):
+                return {
+                    "sub": "oidc-sub-1",
+                    "email": "person@acme.test",
+                    "email_verified": True,
+                }
+
+        verified = AuthService(strict_settings, oidc_verifier=VerifiedVerifier())
+        principal = verified.principal_from_bearer("any-token")
+        self.assertEqual(principal.tenant_slug, "acme")
+
+        # Already-linked subject: no email claim needed on later logins.
+        class LinkedVerifier:
+            def verify(self, _token):
+                return {"sub": "oidc-sub-1"}
+
+        linked = AuthService(strict_settings, oidc_verifier=LinkedVerifier())
+        self.assertEqual(linked.principal_from_bearer("any-token").tenant_slug, "acme")
+
     def test_oidc_jit_provisions_new_user(self):
         class FakeVerifier:
             def verify(self, _token):
@@ -174,12 +215,22 @@ class SettingsAndDependencyTests(unittest.TestCase):
                 rate_limit_requests_per_minute=0,
                 rate_limit_store="memory",
             )
+        # The demo-only default model key must be explicitly replaced.
+        with self.assertRaises(ConfigurationError):
+            PlatformSettings(
+                deployment_profile="accelerator",
+                auth_mode="local",
+                auth_jwt_secret="x" * 32,
+                rate_limit_requests_per_minute=120,
+                rate_limit_store="sqlite",
+            )
         settings = PlatformSettings(
             deployment_profile="accelerator",
             auth_mode="local",
             auth_jwt_secret="x" * 32,
             rate_limit_requests_per_minute=120,
             rate_limit_store="sqlite",
+            local_model_api_key="explicit-pilot-key",
         )
         self.assertEqual(settings.deployment_profile, "accelerator")
 

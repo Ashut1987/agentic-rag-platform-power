@@ -59,6 +59,11 @@ class PlatformSettings:
     oidc_issuer_url: Optional[str] = None
     oidc_audience: Optional[str] = None
     oidc_jwks_uri: Optional[str] = None
+    # When true, an OIDC `email` claim is trusted for account linking/JIT
+    # provisioning only if the IdP also asserts email_verified. The
+    # regulated-enterprise stake preset forces this on; other deployments
+    # may relax it as a documented risk (Milestone 6 #7).
+    oidc_require_email_verified: bool = False
     # Vector store (Pinecone adapter defaults; adapters own their config)
     pinecone_api_key: Optional[str] = None
     pinecone_region: str = "us-east-1"
@@ -138,6 +143,12 @@ class PlatformSettings:
                 raise ConfigurationError(
                     "Accelerator profile requires RATE_LIMIT_STORE=sqlite or postgres."
                 )
+            if (self.local_model_api_key or "").strip() in {"", "local-token-bypass"}:
+                raise ConfigurationError(
+                    "Accelerator profile requires LOCAL_MODEL_API_KEY to be explicitly "
+                    "set to a non-default value (the local-token-bypass default is "
+                    "demo-only)."
+                )
         if auth_mode in {"local", "hybrid"} and (
             not self.auth_jwt_secret or len(self.auth_jwt_secret) < 32
         ):
@@ -176,6 +187,7 @@ class PlatformSettings:
             oidc_issuer_url=os.getenv("OIDC_ISSUER_URL") or None,
             oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
             oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,
+            oidc_require_email_verified=_env_bool("OIDC_REQUIRE_EMAIL_VERIFIED", False),
             pinecone_api_key=os.getenv("PINECONE_API_KEY") or None,
             pinecone_region=os.getenv("PINECONE_REGION", "us-east-1"),
             index_name=os.getenv("INDEX_NAME", "agentic-rag-poc"),
