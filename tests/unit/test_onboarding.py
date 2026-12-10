@@ -43,9 +43,8 @@ class OnboardTests(unittest.TestCase):
         )
         self.work_dir = root / "work"
         self.env_file = root / ".env"
-        # codeql[py/clear-text-storage-sensitive-data]
         self.env_file.write_text(
-            "\n".join(
+            "\n".join(  # codeql[py/clear-text-storage-sensitive-data]
                 [
                     "AUTH_MODE=local",
                     f"AUTH_JWT_SECRET={JWT_SECRET}",

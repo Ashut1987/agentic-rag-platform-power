@@ -600,9 +600,10 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
         "MAX_QUERY_REWRITES": "0",
         "RETRIEVAL_PROFILE": "bootstrap-general",
     }
-    # codeql[py/clear-text-storage-sensitive-data]
     env_file.write_text(
-        "".join(f"{key}={value}\n" for key, value in env_values.items()),
+        "".join(
+            f"{key}={value}\n" for key, value in env_values.items()
+        ),  # codeql[py/clear-text-storage-sensitive-data]
         encoding="utf-8",
     )
     # Ephemeral compose project: fresh volumes every run, so seeded users,
