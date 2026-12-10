@@ -3,7 +3,7 @@
 Skipped unless TEST_PGVECTOR_DSN points at a throwaway database, e.g.:
 
     docker run --rm -e POSTGRES_PASSWORD=testpass -p 55432:5432 pgvector/pgvector:pg17
-    $env:TEST_PGVECTOR_DSN = "postgresql://postgres:testpass@127.0.0.1:55432/postgres"
+    $env:TEST_PGVECTOR_DSN = "postgresql://postgres:<password>@127.0.0.1:55432/postgres"
     python -m pytest tests/integration/test_pgvector_live.py -q
 """
 

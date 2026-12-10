@@ -78,7 +78,7 @@ class BuiltinProfileTests(unittest.TestCase):
                 int(spec.revision, 16)  # hex commit SHA
         self.assertEqual(
             EMBEDDING_CATALOG["intfloat/multilingual-e5-small"].revision,
-            "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+            "614241f622f53c4eeff9890bdc4f31cfecc418b3",  # pragma: allowlist secret
         )
 
     def test_chunk_tokens_above_embedding_limit_are_rejected(self):

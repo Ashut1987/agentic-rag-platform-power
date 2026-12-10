@@ -19,7 +19,7 @@ from agentic_rag_platform.storage.active_namespace import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SECRET = "test-secret-at-least-32-characters-long"
+SECRET = "test-secret-at-least-32-characters-long"  # pragma: allowlist secret
 
 
 def _settings(directory):

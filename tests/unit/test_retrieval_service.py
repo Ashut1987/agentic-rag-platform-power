@@ -183,7 +183,7 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
         service = _service(FakeVectorStore([]))
         service.reranker = CrossEncoderReranker(
             "BAAI/bge-reranker-base",
-            revision="2cfc18c9415c912f9d8155881c133215df768a70",
+            revision="2cfc18c9415c912f9d8155881c133215df768a70",  # pragma: allowlist secret
             model_factory=lambda _name, revision=None: FakeCrossEncoder(),
         )
         chunks = [
@@ -238,7 +238,7 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
         # len("zebra!") == 6 triggers the high logit in the fake session.
         reranker = OnnxCrossEncoderReranker(
             "BAAI/bge-reranker-base",
-            revision="2cfc18c9415c912f9d8155881c133215df768a70",
+            revision="2cfc18c9415c912f9d8155881c133215df768a70",  # pragma: allowlist secret
             session_factory=lambda _name, revision=None: FakeSession(),
             tokenizer_factory=lambda _name, revision=None: FakeTokenizer(),
         )
@@ -317,7 +317,7 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
 
         provider = OnnxEmbeddingProvider(
             "intfloat/multilingual-e5-small",
-            revision="614241f622f53c4eeff9890bdc4f31cfecc418b3",
+            revision="614241f622f53c4eeff9890bdc4f31cfecc418b3",  # pragma: allowlist secret
             query_prefix="query: ",
             passage_prefix="passage: ",
             normalize=True,
@@ -357,7 +357,10 @@ class RetrievalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.model_name, "BAAI/bge-m3")
         self.assertTrue(provider.normalize)
         self.assertEqual(provider.query_prefix, "")
-        self.assertEqual(provider.revision, "5617a9f61b028005a4858fdac845db406aefb181")
+        self.assertEqual(
+            provider.revision,
+            "5617a9f61b028005a4858fdac845db406aefb181",  # pragma: allowlist secret
+        )
         self.assertFalse(provider.is_loaded)
 
     def test_pinecone_store_has_no_keyword_leg(self):

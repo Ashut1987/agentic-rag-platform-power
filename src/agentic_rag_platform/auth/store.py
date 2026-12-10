@@ -92,6 +92,8 @@ def _now_iso() -> str:
 
 
 def hash_token(raw_token: str) -> str:
+    # codeql[py/weak-sensitive-data-hashing] SHA-256 is appropriate here: inputs are
+    # high-entropy random tokens (API keys/refresh tokens), not passwords.
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 

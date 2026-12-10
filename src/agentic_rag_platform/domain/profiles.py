@@ -55,7 +55,7 @@ EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
     "all-MiniLM-L6-v2": EmbeddingModelSpec(
         max_input_tokens=256,
         dimension=384,
-        revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",  # pragma: allowlist secret
         backend="onnx",
     ),
     # Bootstrap-general default: multilingual (incl. Hindi), CPU-feasible,
@@ -63,7 +63,7 @@ EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
     "intfloat/multilingual-e5-small": EmbeddingModelSpec(
         max_input_tokens=512,
         dimension=384,
-        revision="614241f622f53c4eeff9890bdc4f31cfecc418b3",
+        revision="614241f622f53c4eeff9890bdc4f31cfecc418b3",  # pragma: allowlist secret
         query_prefix="query: ",
         passage_prefix="passage: ",
         normalize=True,
@@ -74,7 +74,7 @@ EMBEDDING_CATALOG: dict[str, EmbeddingModelSpec] = {
     "BAAI/bge-m3": EmbeddingModelSpec(
         max_input_tokens=8192,
         dimension=1024,
-        revision="5617a9f61b028005a4858fdac845db406aefb181",
+        revision="5617a9f61b028005a4858fdac845db406aefb181",  # pragma: allowlist secret
         normalize=True,
         backend="onnx",
     ),
@@ -164,11 +164,12 @@ class RerankerModelSpec:
 RERANKER_CATALOG: dict[str, RerankerModelSpec] = {
     "BAAI/bge-reranker-base": RerankerModelSpec(
         max_input_tokens=512,
-        revision="2cfc18c9415c912f9d8155881c133215df768a70",
+        revision="2cfc18c9415c912f9d8155881c133215df768a70",  # pragma: allowlist secret
         backend="onnx",
     ),
     "BAAI/bge-reranker-v2-m3": RerankerModelSpec(
-        max_input_tokens=8192, revision="953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+        max_input_tokens=8192,
+        revision="953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",  # pragma: allowlist secret
     ),
 }
 

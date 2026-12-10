@@ -13,7 +13,7 @@ from agentic_rag_platform.auth.service import AuthService, Principal
 from agentic_rag_platform.auth.store import AppDbStore
 from agentic_rag_platform.config import ConfigurationError, PlatformSettings
 
-SECRET = "test-secret-at-least-32-characters-long"
+SECRET = "test-secret-at-least-32-characters-long"  # pragma: allowlist secret
 
 
 def _settings(directory, *, mode="local", **overrides):

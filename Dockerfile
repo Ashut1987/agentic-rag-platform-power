@@ -13,26 +13,25 @@ WORKDIR /app
 
 COPY requirements-api.txt requirements-ui.txt ./
 
-# Apply Debian security updates and patched build-time packages so the
-# scanned image carries no fixed HIGH/CRITICAL vulnerabilities from the
-# base layer (openssl, setuptools, wheel, jaraco.context CVEs).
-# Also drop pip's vendored CycloneDX inventory: scanners import it as
-# installed packages and report a false-positive setuptools 70.3.0
-# (CVE-2025-47273) even though the installed setuptools is patched.
-RUN --mount=type=cache,target=/root/.cache/pip \
-    apt-get update \
+# Apply Debian security updates so the scanned image carries no fixed
+# HIGH/CRITICAL OS vulnerabilities from the base layer. The pip/setuptools
+# upgrade runs in each stage AFTER requirements install (requirements
+# resolution can downgrade setuptools back to the base 70.3.0, which
+# Trivy flags for CVE-2025-47273), and drops pip's vendored CycloneDX
+# inventory, which scanners misreport as an outdated setuptools.
+RUN apt-get update \
     && apt-get upgrade -y \
-    && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --retries 5 --timeout 120 --upgrade \
-        "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
-    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
+    && rm -rf /var/lib/apt/lists/*
 
 
 FROM base AS ui
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --retries 5 --timeout 120 --upgrade pip \
-    && python -m pip install --retries 5 --timeout 120 -r requirements-ui.txt
+    && python -m pip install --retries 5 --timeout 120 -r requirements-ui.txt \
+    && python -m pip install --retries 5 --timeout 120 --upgrade \
+        "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
+    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
 
 COPY src ./src
 
@@ -58,7 +57,10 @@ FROM base AS api
 # across failed builds (unlike --no-cache-dir) on slow/flaky networks.
 RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --retries 5 --timeout 120 --upgrade pip \
-    && python -m pip install --retries 5 --timeout 120 -r requirements-api.txt
+    && python -m pip install --retries 5 --timeout 120 -r requirements-api.txt \
+    && python -m pip install --retries 5 --timeout 120 --upgrade \
+        "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
+    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
 
 COPY pyproject.toml README.md requirements.txt ./
 COPY config ./config
