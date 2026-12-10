@@ -39,6 +39,7 @@ on the repository root being on `sys.path`.
 | `retrieval_profiles.py` | Retrieval-profile registry loading and validation |
 | `domain/tasks.py` | Request, response, citation, and result schemas for `retrieve_answer`, `extract`, `compare` |
 | `domain/profiles.py` | Versioned retrieval-profile contracts and hard constraints |
+| `domain/workers.py` | WorkerSpec contract, WorkerRef, and bounded WorkerRegistry (Milestone 7 #1) |
 | `application/workflows.py` | Explicit bounded workflow registry, output validation, critic handling, Markdown rendering |
 | `providers/vector_store.py` | `VectorStore` port and Pinecone adapter |
 | `providers/pgvector_store.py` | pgvector adapter with hybrid keyword search for RRF fusion |
@@ -92,6 +93,7 @@ autonomous agent.
 | `tests/unit/test_evaluation.py` | Golden-set evaluation metrics |
 | `tests/unit/test_request_metrics.py` | Telemetry recording, dashboard aggregates, token totals |
 | `tests/unit/test_tracing.py` | Span attributes and LLM usage accounting |
+| `tests/unit/test_workers.py` | WorkerSpec contract validation, registry semantics, WorkflowStep worker-ref backward compatibility |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
