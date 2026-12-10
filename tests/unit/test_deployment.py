@@ -1,0 +1,115 @@
+"""Deployment core unit tests (Milestone 6 #3): env forcing/validation,
+the fake model fixture heuristics, and the smoke client flow."""
+
+import importlib.util
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agentic_rag_platform import deployment
+
+
+def _load_fake_server():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "fake_model_server.py"
+    spec = importlib.util.spec_from_file_location("fake_model_server", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class EffectiveEnvTests(unittest.TestCase):
+    def test_forces_accelerator_topology_and_defaults(self):
+        effective, notes = deployment.build_effective_env(
+            {
+                "AUTH_MODE": "local",
+                "DEPLOYMENT_PROFILE": "demo",
+                "VECTOR_STORE": "pinecone",
+                "RATE_LIMIT_PER_MINUTE": "0",
+                "RATE_LIMIT_STORE": "memory",
+                "LOCAL_MODEL_API_KEY": "pilot-key",
+            }
+        )
+        self.assertEqual(effective["DEPLOYMENT_PROFILE"], "accelerator")
+        self.assertEqual(effective["VECTOR_STORE"], "pgvector")
+        self.assertEqual(effective["RATE_LIMIT_PER_MINUTE"], "120")
+        self.assertEqual(effective["RATE_LIMIT_STORE"], "postgres")
+        self.assertTrue(notes)
+
+    def test_refuses_default_model_key(self):
+        with self.assertRaises(deployment.DeploymentError):
+            deployment.build_effective_env({"LOCAL_MODEL_API_KEY": "local-token-bypass"})
+
+    def test_validate_env_refuses_default_postgres_password(self):
+        effective, _ = deployment.build_effective_env(
+            {
+                "AUTH_MODE": "local",
+                "AUTH_JWT_SECRET": "x" * 32,
+                "POSTGRES_PASSWORD": "dev-only-change-me",
+                "POSTGRES_OWNER_DSN": "postgresql://rag_owner:pw@postgres:5432/db",
+                "POSTGRES_DSN": "postgresql://rag_app:pw@postgres:5432/db",
+                "LOCAL_MODEL_API_KEY": "pilot-key",
+            }
+        )
+        with self.assertRaises(deployment.DeploymentError):
+            deployment.validate_env(effective)
+
+
+class FakeModelTests(unittest.TestCase):
+    def test_critic_prompt_gets_pass_verdict(self):
+        fake = _load_fake_server()
+        payload = {"messages": [{"role": "user", "content": "unsupported_claims must be []"}]}
+        verdict = fake.fake_completion(payload)
+        self.assertIn('"groundedness": true', verdict)
+
+    def test_leave_question_gets_canned_grounded_answer(self):
+        fake = _load_fake_server()
+        payload = {"messages": [{"role": "user", "content": "How much annual leave?"}]}
+        self.assertIn("24 days", fake.fake_completion(payload))
+
+    def test_malformed_mode(self):
+        fake = _load_fake_server()
+        payload = {"messages": [{"role": "user", "content": "unsupported_claims"}]}
+        with patch.dict(os.environ, {"FAKE_CRITIC_MALFORMED": "1"}):
+            self.assertEqual(fake.fake_completion(payload), "critic unavailable")
+
+
+class SmokeClientTests(unittest.TestCase):
+    def test_smoke_flow_with_scripted_responses(self):
+        responses = [
+            (200, {"access_token": "acme-tok"}),
+            (
+                200,
+                {
+                    "generation": "24 days of annual leave",
+                    "sources": [{"source": "sample-corpus/employee-handbook.txt"}],
+                },
+            ),
+            (202, {"id": "job-1", "status": "queued"}),
+            (
+                200,
+                {
+                    "id": "job-1",
+                    "status": "succeeded",
+                    "attempts": 1,
+                    "result": {"result": {"answer": "24 days"}},
+                },
+            ),
+            (200, {"summary": {"total_requests": 3}, "recent_requests": [{"request_id": "x"}]}),
+            (200, {"access_token": "globex-tok"}),
+            (404, {"detail": "Job not found."}),
+            (200, {"generation": "insufficient evidence", "sources": []}),
+        ]
+        with patch.object(deployment, "_http_json", side_effect=responses) as http:
+            result = deployment.run_smoke(
+                acme_email="owner@acme.test",
+                acme_password="acme-pw",
+                globex_email="owner@globex.test",
+                globex_password="globex-pw",
+            )
+        self.assertEqual(result["job_id"], "job-1")
+        self.assertEqual(http.call_count, len(responses))
+
+
+if __name__ == "__main__":
+    unittest.main()

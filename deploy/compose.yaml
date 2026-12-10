@@ -1,5 +1,42 @@
 name: agentic-rag-platform
 
+# Shared api/worker environment (Milestone 6 #1/#3): settings-bearing keys
+# exist once here so the two processes cannot drift (the worker env bug
+# found live in Milestone 5). A CI parity test asserts key/value equality.
+x-common-env: &common-env
+  TELEMETRY_DB_FILE: /var/lib/agentic-rag/request_metrics.sqlite3
+  PINECONE_API_KEY: ${PINECONE_API_KEY:-}
+  INDEX_NAME: ${INDEX_NAME:-agentic-rag-poc}
+  PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-portfolio-documents}
+  PINECONE_REGION: ${PINECONE_REGION:-us-east-1}
+  ACTIVE_NAMESPACE_FILE: /var/lib/agentic-rag/active_namespace.json
+  LOCAL_MODEL_BASE_URL: ${LOCAL_MODEL_BASE_URL:-http://host.docker.internal:11435/v1}
+  LOCAL_MODEL_API_KEY: ${LOCAL_MODEL_API_KEY:-local-token-bypass}
+  GENERATOR_MODEL: ${GENERATOR_MODEL:-local-model}
+  CRITIC_MODEL: ${CRITIC_MODEL:-local-model}
+  REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-300}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+  CRITIC_TIMEOUT_SECONDS: ${CRITIC_TIMEOUT_SECONDS:-15}
+  MAX_QUERY_REWRITES: ${MAX_QUERY_REWRITES:-1}
+  RETRIEVAL_PROFILE: ${RETRIEVAL_PROFILE:-bootstrap-general}
+  RETRIEVAL_PROFILES_FILE: ${RETRIEVAL_PROFILES_FILE:-config/retrieval-profiles.yaml}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+  # Auth / tenancy / jobs (accelerator profile sets these from .env;
+  # defaults preserve the demo profile: disabled auth, Pinecone, memory limiter)
+  AUTH_MODE: ${AUTH_MODE:-disabled}
+  DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-demo}
+  AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+  APP_DB_FILE: /var/lib/agentic-rag/app.sqlite3
+  OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+  OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+  OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
+  OIDC_REQUIRE_EMAIL_VERIFIED: ${OIDC_REQUIRE_EMAIL_VERIFIED:-false}
+  VECTOR_STORE: ${VECTOR_STORE:-pinecone}
+  POSTGRES_DSN: ${POSTGRES_DSN:-}
+  RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-0}
+  RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-memory}
+  JOB_PAYLOAD_RETENTION_DAYS: ${JOB_PAYLOAD_RETENTION_DAYS:-7}
+
 services:
   api:
     build:
@@ -8,43 +45,13 @@ services:
       target: api
     command: ["agentic-rag-api"]
     environment:
+      <<: *common-env
       API_HOST: 0.0.0.0
       API_PORT: "8000"
-      TELEMETRY_DB_FILE: /var/lib/agentic-rag/request_metrics.sqlite3
-      PINECONE_API_KEY: ${PINECONE_API_KEY:-}
-      INDEX_NAME: ${INDEX_NAME:-agentic-rag-poc}
-      PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-portfolio-documents}
-      PINECONE_REGION: ${PINECONE_REGION:-us-east-1}
-      ACTIVE_NAMESPACE_FILE: /var/lib/agentic-rag/active_namespace.json
       DATA_DIR: /data
-      LOCAL_MODEL_BASE_URL: ${LOCAL_MODEL_BASE_URL:-http://host.docker.internal:11435/v1}
-      LOCAL_MODEL_API_KEY: ${LOCAL_MODEL_API_KEY:-local-token-bypass}
-      GENERATOR_MODEL: ${GENERATOR_MODEL:-local-model}
-      CRITIC_MODEL: ${CRITIC_MODEL:-local-model}
-      REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-300}
-      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
-      CRITIC_TIMEOUT_SECONDS: ${CRITIC_TIMEOUT_SECONDS:-15}
-      MAX_QUERY_REWRITES: ${MAX_QUERY_REWRITES:-1}
       INGEST_VALIDATION_TIMEOUT_SECONDS: ${INGEST_VALIDATION_TIMEOUT_SECONDS:-60}
       INDEX_READY_TIMEOUT_SECONDS: ${INDEX_READY_TIMEOUT_SECONDS:-60}
       INGEST_DEDUPLICATE_IDENTICAL_CONTENT: ${INGEST_DEDUPLICATE_IDENTICAL_CONTENT:-false}
-      RETRIEVAL_PROFILE: ${RETRIEVAL_PROFILE:-bootstrap-general}
-      RETRIEVAL_PROFILES_FILE: ${RETRIEVAL_PROFILES_FILE:-config/retrieval-profiles.yaml}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
-      # Auth / tenancy / jobs (accelerator profile sets these from .env;
-      # defaults preserve the demo profile: disabled auth, Pinecone, memory limiter)
-      AUTH_MODE: ${AUTH_MODE:-disabled}
-      DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-demo}
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
-      APP_DB_FILE: /var/lib/agentic-rag/app.sqlite3
-      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
-      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
-      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
-      VECTOR_STORE: ${VECTOR_STORE:-pinecone}
-      POSTGRES_DSN: ${POSTGRES_DSN:-}
-      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-0}
-      RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-memory}
-      JOB_PAYLOAD_RETENTION_DAYS: ${JOB_PAYLOAD_RETENTION_DAYS:-7}
       MONITORING_API_KEY: ${MONITORING_API_KEY:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       TRACE_LLM_PAYLOADS: ${TRACE_LLM_PAYLOADS:-false}
@@ -127,34 +134,7 @@ services:
       target: api
     command: ["agentic-rag-worker"]
     environment:
-      PINECONE_API_KEY: ${PINECONE_API_KEY:-}
-      INDEX_NAME: ${INDEX_NAME:-agentic-rag-poc}
-      PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-portfolio-documents}
-      PINECONE_REGION: ${PINECONE_REGION:-us-east-1}
-      ACTIVE_NAMESPACE_FILE: /var/lib/agentic-rag/active_namespace.json
-      APP_DB_FILE: /var/lib/agentic-rag/app.sqlite3
-      AUTH_MODE: ${AUTH_MODE:-disabled}
-      DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-demo}
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
-      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
-      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
-      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
-      VECTOR_STORE: ${VECTOR_STORE:-pinecone}
-      POSTGRES_DSN: ${POSTGRES_DSN:-}
-      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-0}
-      RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-memory}
-      RETRIEVAL_PROFILE: ${RETRIEVAL_PROFILE:-bootstrap-general}
-      RETRIEVAL_PROFILES_FILE: config/retrieval-profiles.yaml
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
-      LOCAL_MODEL_BASE_URL: ${LOCAL_MODEL_BASE_URL:-http://host.docker.internal:11435/v1}
-      LOCAL_MODEL_API_KEY: ${LOCAL_MODEL_API_KEY:-local-token-bypass}
-      GENERATOR_MODEL: ${GENERATOR_MODEL:-local-model}
-      CRITIC_MODEL: ${CRITIC_MODEL:-local-model}
-      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
-      CRITIC_TIMEOUT_SECONDS: ${CRITIC_TIMEOUT_SECONDS:-15}
-      MAX_QUERY_REWRITES: ${MAX_QUERY_REWRITES:-1}
-      JOB_PAYLOAD_RETENTION_DAYS: ${JOB_PAYLOAD_RETENTION_DAYS:-7}
-      TELEMETRY_DB_FILE: /var/lib/agentic-rag/request_metrics.sqlite3
+      <<: *common-env
     volumes:
       - corpus-state:/var/lib/agentic-rag
       - embedding-cache:/var/cache/huggingface

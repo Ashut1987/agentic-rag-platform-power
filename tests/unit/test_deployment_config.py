@@ -1,0 +1,67 @@
+"""Compose environment parity (Milestone 6 #1/#3).
+
+The api and worker share settings via the `x-common-env` YAML anchor;
+this test is the structural guard that fails if a settings-bearing key
+ever exists on only one side again (the Milestone 5 worker bug).
+"""
+
+import unittest
+from pathlib import Path
+
+import yaml
+
+REQUIRED_SHARED_KEYS = {
+    "AUTH_MODE",
+    "DEPLOYMENT_PROFILE",
+    "AUTH_JWT_SECRET",
+    "APP_DB_FILE",
+    "VECTOR_STORE",
+    "POSTGRES_DSN",
+    "RATE_LIMIT_PER_MINUTE",
+    "RATE_LIMIT_STORE",
+    "JOB_PAYLOAD_RETENTION_DAYS",
+    "LOCAL_MODEL_BASE_URL",
+    "LOCAL_MODEL_API_KEY",
+    "GENERATOR_MODEL",
+    "CRITIC_MODEL",
+    "LLM_TIMEOUT_SECONDS",
+    "CRITIC_TIMEOUT_SECONDS",
+    "MAX_QUERY_REWRITES",
+    "RETRIEVAL_PROFILE",
+    "RETRIEVAL_PROFILES_FILE",
+    "EMBEDDING_MODEL",
+    "TELEMETRY_DB_FILE",
+    "OIDC_ISSUER_URL",
+    "OIDC_AUDIENCE",
+    "OIDC_JWKS_URI",
+    "OIDC_REQUIRE_EMAIL_VERIFIED",
+}
+
+
+def _environment(compose: dict, service: str) -> dict:
+    env = compose["services"][service]["environment"]
+    if isinstance(env, list):  # KEY=VALUE list form
+        parsed = {}
+        for item in env:
+            key, _, value = item.partition("=")
+            parsed[key] = value
+        return parsed
+    return dict(env or {})
+
+
+class ComposeParityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[2] / "deploy" / "compose.yaml"
+        cls.compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    def test_worker_environment_is_subset_of_api_with_equal_values(self):
+        api_env = _environment(self.compose, "api")
+        worker_env = _environment(self.compose, "worker")
+
+        self.assertTrue(
+            REQUIRED_SHARED_KEYS <= set(worker_env), REQUIRED_SHARED_KEYS - set(worker_env)
+        )
+        for key, value in worker_env.items():
+            self.assertIn(key, api_env, key)
+            self.assertEqual(api_env[key], value, key)

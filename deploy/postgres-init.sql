@@ -21,6 +21,11 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_owner') \gexec
 SELECT format('CREATE ROLE rag_app LOGIN PASSWORD %L', :'app_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_app') \gexec
 
+-- Always converge passwords, so reruns and password rotation work on an
+-- existing data volume (CREATE above is create-if-missing only).
+SELECT format('ALTER ROLE rag_owner WITH LOGIN PASSWORD %L', :'owner_password') \gexec
+SELECT format('ALTER ROLE rag_app WITH LOGIN PASSWORD %L', :'app_password') \gexec
+
 CREATE EXTENSION IF NOT EXISTS vector;
 
 -- Application database connect + schema usage (run against the
