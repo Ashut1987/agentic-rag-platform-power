@@ -72,6 +72,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS jobs_idempotency_unique
     ON jobs(tenant_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS jobs_status_created_idx ON jobs(status, created_at);
+CREATE TABLE IF NOT EXISTS job_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    tenant_id TEXT,
+    event TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS job_events_job_idx ON job_events(job_id, id);
 """
 
 
@@ -114,6 +124,14 @@ class JobStore:
         data["cancel_requested"] = bool(data["cancel_requested"])
         return JobRecord(payload=payload, result=result, scopes=json.loads(scopes_json), **data)
 
+    @staticmethod
+    def _insert_event(conn, job_id, tenant_id, event, actor, detail=None) -> None:
+        conn.execute(
+            "INSERT INTO job_events (job_id, tenant_id, event, actor, detail_json, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (job_id, tenant_id, event, actor, json.dumps(detail or {}), _now_iso()),
+        )
+
     def enqueue(
         self,
         *,
@@ -126,6 +144,7 @@ class JobStore:
         idempotency_key: Optional[str] = None,
         max_attempts: int = 3,
         scopes: Optional[List[str]] = None,
+        actor: str = "api",
     ) -> tuple[JobRecord, bool]:
         job_id = uuid.uuid4().hex
         with self._connect() as conn:
@@ -157,6 +176,9 @@ class JobStore:
                         _now_iso(),
                         json.dumps(sorted(scopes) if scopes else []),
                     ),
+                )
+                self._insert_event(
+                    conn, job_id, tenant_id, "queued", actor, {"task_type": task_type}
                 )
                 row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
                 conn.execute("COMMIT")
@@ -204,7 +226,7 @@ class JobStore:
                     }
             rows = conn.execute(
                 "SELECT id, tenant_id, finished_at FROM jobs"
-                " WHERE status IN ('succeeded', 'failed', 'cancelled')"
+                " WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')"
                 " AND finished_at IS NOT NULL"
                 " AND (payload_json <> '{}' OR result_json IS NOT NULL)"
             ).fetchall()
@@ -213,13 +235,33 @@ class JobStore:
                 for row in rows
                 if row["finished_at"] < _cutoff(retentions.get(row["tenant_id"], older_than_days))
             ]
-            if not scrub_ids:
-                return 0
-            cursor = conn.executemany(
-                "UPDATE jobs SET payload_json = '{}', result_json = NULL WHERE id = ?",
-                [(job_id,) for job_id in scrub_ids],
-            )
-            return cursor.rowcount
+            if scrub_ids:
+                cursor = conn.executemany(
+                    "UPDATE jobs SET payload_json = '{}', result_json = NULL WHERE id = ?",
+                    [(job_id,) for job_id in scrub_ids],
+                )
+                scrubbed = cursor.rowcount
+            else:
+                scrubbed = 0
+            # Audit events outlive payloads by 30 days per tenant retention
+            # (Milestone 8 #4), then are deleted with the same cadence.
+            event_rows = conn.execute(
+                "SELECT id, tenant_id, finished_at FROM jobs"
+                " WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')"
+                " AND finished_at IS NOT NULL"
+            ).fetchall()
+            event_delete_ids = [
+                row["id"]
+                for row in event_rows
+                if row["finished_at"]
+                < _cutoff(retentions.get(row["tenant_id"], older_than_days) + 30)
+            ]
+            if event_delete_ids:
+                conn.executemany(
+                    "DELETE FROM job_events WHERE job_id = ?",
+                    [(job_id,) for job_id in event_delete_ids],
+                )
+            return scrubbed
 
     def reap_expired_leases(self) -> int:
         now = _now_iso()
@@ -227,7 +269,7 @@ class JobStore:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 rows = conn.execute(
-                    "SELECT id, attempts, max_attempts FROM jobs"
+                    "SELECT id, attempts, max_attempts, tenant_id FROM jobs"
                     " WHERE status = 'running' AND lease_expires_at IS NOT NULL"
                     " AND lease_expires_at < ?",
                     (now,),
@@ -235,16 +277,32 @@ class JobStore:
                 for row in rows:
                     if row["attempts"] >= row["max_attempts"]:
                         conn.execute(
-                            "UPDATE jobs SET status = 'failed', finished_at = ?,"
+                            "UPDATE jobs SET status = 'dead_lettered', finished_at = ?,"
                             " error = COALESCE(error, 'Worker lease expired.'), worker_id = NULL"
                             " WHERE id = ?",
                             (now, row["id"]),
+                        )
+                        self._insert_event(
+                            conn,
+                            row["id"],
+                            row["tenant_id"],
+                            "dead_lettered",
+                            "worker",
+                            {"attempt": row["attempts"], "reason": "lease_expired"},
                         )
                     else:
                         conn.execute(
                             "UPDATE jobs SET status = 'queued', worker_id = NULL,"
                             " lease_expires_at = NULL, next_attempt_at = NULL WHERE id = ?",
                             (row["id"],),
+                        )
+                        self._insert_event(
+                            conn,
+                            row["id"],
+                            row["tenant_id"],
+                            "retry",
+                            "worker",
+                            {"attempt": row["attempts"], "reason": "lease_expired"},
                         )
                 conn.execute("COMMIT")
                 return len(rows)
@@ -272,6 +330,14 @@ class JobStore:
                     " worker_id = ?, lease_expires_at = ?, started_at = COALESCE(started_at, ?)"
                     " WHERE id = ?",
                     (worker_id, lease_expires, now.isoformat(), row["id"]),
+                )
+                self._insert_event(
+                    conn,
+                    row["id"],
+                    row["tenant_id"],
+                    "claimed",
+                    worker_id,
+                    {"attempt": row["attempts"] + 1},
                 )
                 updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
                 conn.execute("COMMIT")
@@ -304,16 +370,25 @@ class JobStore:
             if row is None:
                 conn.execute("ROLLBACK")
                 return None
+            tenant_row = conn.execute(
+                "SELECT tenant_id FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
             if row["cancel_requested"]:
                 conn.execute(
                     "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?",
                     (_now_iso(), job_id),
+                )
+                self._insert_event(
+                    conn, job_id, tenant_row["tenant_id"], "cancelled", worker_id, {}
                 )
             else:
                 conn.execute(
                     "UPDATE jobs SET status = 'succeeded', result_json = ?, error = NULL,"
                     " finished_at = ? WHERE id = ?",
                     (json.dumps(result, default=str), _now_iso(), job_id),
+                )
+                self._insert_event(
+                    conn, job_id, tenant_row["tenant_id"], "succeeded", worker_id, {}
                 )
             updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             conn.execute("COMMIT")
@@ -331,7 +406,7 @@ class JobStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT attempts, max_attempts, cancel_requested FROM jobs"
+                "SELECT attempts, max_attempts, cancel_requested, tenant_id FROM jobs"
                 " WHERE id = ? AND worker_id = ?",
                 (job_id, worker_id),
             ).fetchone()
@@ -344,10 +419,36 @@ class JobStore:
                     "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?",
                     (now, job_id),
                 )
-            elif force_terminal or row["attempts"] >= row["max_attempts"]:
+                self._insert_event(conn, job_id, row["tenant_id"], "cancelled", worker_id, {})
+            elif force_terminal:
                 conn.execute(
                     "UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
                     (error, now, job_id),
+                )
+                self._insert_event(
+                    conn,
+                    job_id,
+                    row["tenant_id"],
+                    "failed",
+                    worker_id,
+                    {"attempt": row["attempts"]},
+                )
+            elif row["attempts"] >= row["max_attempts"]:
+                # Transient retries exhausted: dead-letter (distinct from
+                # deterministic `failed`) so poison jobs are visible and
+                # queryable via ?status=dead_lettered (Milestone 8 #4).
+                conn.execute(
+                    "UPDATE jobs SET status = 'dead_lettered', error = ?, finished_at = ?"
+                    " WHERE id = ?",
+                    (error, now, job_id),
+                )
+                self._insert_event(
+                    conn,
+                    job_id,
+                    row["tenant_id"],
+                    "dead_lettered",
+                    worker_id,
+                    {"attempt": row["attempts"]},
                 )
             else:
                 next_attempt = (
@@ -357,6 +458,14 @@ class JobStore:
                     "UPDATE jobs SET status = 'queued', error = ?, next_attempt_at = ?,"
                     " worker_id = NULL, lease_expires_at = NULL WHERE id = ?",
                     (error, next_attempt, job_id),
+                )
+                self._insert_event(
+                    conn,
+                    job_id,
+                    row["tenant_id"],
+                    "retry",
+                    worker_id,
+                    {"attempt": row["attempts"]},
                 )
             updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             conn.execute("COMMIT")
@@ -377,6 +486,7 @@ class JobStore:
                     "UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?",
                     (_now_iso(), job_id),
                 )
+                self._insert_event(conn, job_id, row["tenant_id"], "cancelled", "api", {})
             elif row["status"] == "running":
                 conn.execute("UPDATE jobs SET cancel_requested = 1 WHERE id = ?", (job_id,))
             updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -406,3 +516,38 @@ class JobStore:
                 (tenant_id, tenant_id, status, status, int(limit)),
             ).fetchall()
         return [self._from_row(row) for row in rows]
+
+    def record_event(
+        self,
+        job_id: str,
+        tenant_id: Optional[str],
+        event: str,
+        actor: str,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Append one audit event (metadata only; caller redacts detail)."""
+        with self._connect() as conn:
+            self._insert_event(conn, job_id, tenant_id, event, actor, detail or {})
+
+    def list_events(self, job_id: str, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Audit trail for one job, oldest first, tenant-scoped."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, job_id, tenant_id, event, actor, detail_json, created_at"
+                " FROM job_events"
+                " WHERE job_id = ? AND (? IS NULL OR tenant_id IS ?)"
+                " ORDER BY id ASC",
+                (job_id, tenant_id, tenant_id),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "job_id": row["job_id"],
+                "tenant_id": row["tenant_id"],
+                "event": row["event"],
+                "actor": row["actor"],
+                "detail": json.loads(row["detail_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
