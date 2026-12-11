@@ -1,6 +1,6 @@
 # Milestone 9 — Kernel Worker Library (Multi-Agent Phase C)
 
-- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; item #1 merged in PR #35, #2 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; items #1–#2 merged in PRs #35/#36, #3 implemented on its branch)
 - Baseline: `main` @ `217b100` (M8 merged; 282 unit tests green)
 - Target: the reusable, deterministic **kernel worker library** —
   intake guard, query planner, verifier utilities, and a staged
@@ -65,6 +65,19 @@
   comparison generation which already depends on it).
   Wired as advisory/verifying steps in existing handlers; gating
   behaviour changes only where a check already gates today.
+- **Implemented (item #3 PR):** three registered script workers —
+  `normalize_source_keys` (promoted from the comparison-generation
+  helper, now executed through the registry inside that worker),
+  `verdict_shape` (whole-response critic parser as a worker,
+  registered in both graph and workflow registries and used by the
+  graph critic node and the compare critic — malformed stays
+  null+warning, gating unchanged), and `citation_verifier`
+  (cited ⊆ retrieved set check, wired advisory in retrieve/compare
+  handlers: inconsistent citations append a warning, never gate).
+  Note: citations are built from retrieved chunks today, so the
+  verifier is tautologically consistent on current paths — it is
+  the seam for future model-emitted citations. Tests in
+  `tests/unit/test_verifiers.py`; existing behavior suites unchanged.
 
 ### #4 Ingestion framework
 - The monolithic ingest path decomposed into staged workers

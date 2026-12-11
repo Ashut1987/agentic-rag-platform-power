@@ -104,6 +104,7 @@ autonomous agent.
 | `tests/unit/test_graph_workers.py` | Graph/workflow worker registration, substitution seams, tenant propagation through workers |
 | `tests/unit/test_pipeline.py` | PipelineSpec validation, compile-time failures, compiled routing equivalence (valid/retry/reject, retrieval-only) |
 | `tests/unit/test_query_planner.py` | Query-planner pure functions, planner worker registration, graph-node composition (intent/rewrite fallback) |
+| `tests/unit/test_verifiers.py` | Verifier workers: source-key normalization, verdict-shape checks, citation consistency |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
 | `tests/unit/test_worker_conformance.py` | Copyable worker conformance kit (contract, schema round-trip, timeout, retry policy, budget class, tenant context) on dummy workers |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |

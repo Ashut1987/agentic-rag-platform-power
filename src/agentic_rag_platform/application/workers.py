@@ -15,7 +15,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..domain.tasks import (
     CompareResult,
@@ -34,6 +34,7 @@ from ..domain.workers import (
     run_worker,
 )
 from ..observability.tracing import record_llm_usage, trace_span
+from ..retrieval.graph_workers import register_verdict_shape
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +212,25 @@ class RenderOutput(BaseModel):
     rendered: Optional[str] = None
 
 
+class NormalizeSourceKeysInput(BaseModel):
+    values: Dict[str, Any]
+    sources: List[str]
+
+
+class NormalizeSourceKeysOutput(BaseModel):
+    normalized: Optional[Dict[str, Optional[str]]] = None
+
+
+class CitationVerifierInput(BaseModel):
+    cited_sources: List[str]
+    retrieved_sources: List[str]
+
+
+class CitationVerifierOutput(BaseModel):
+    consistent: bool
+    missing_sources: List[str] = Field(default_factory=list)
+
+
 class IntakeGuardInput(BaseModel):
     payload: Dict[str, Any]
     tenant_id: Optional[str] = None
@@ -280,7 +300,21 @@ def _validate_extraction_handler(payload: ValidateExtractionInput) -> ValidateEx
     return ValidateExtractionOutput(values=model_payload.values)
 
 
-def _make_comparison_generation_handler(generator_llm: Any):
+def _normalize_source_keys_handler(payload: NormalizeSourceKeysInput) -> NormalizeSourceKeysOutput:
+    return NormalizeSourceKeysOutput(
+        normalized=_normalize_source_values(payload.values, list(payload.sources))
+    )
+
+
+def _citation_verifier_handler(payload: CitationVerifierInput) -> CitationVerifierOutput:
+    retrieved = set(payload.retrieved_sources)
+    missing = sorted({source for source in payload.cited_sources if source not in retrieved})
+    return CitationVerifierOutput(consistent=not missing, missing_sources=missing)
+
+
+def _make_comparison_generation_handler(
+    generator_llm: Any, worker_registry: Optional[WorkerRegistry] = None
+):
     async def handler(payload: ComparisonGenerationInput) -> ComparisonGenerationOutput:
         # Schema-constrained generation: small local models otherwise tend
         # to wrap the object in prose or use a string for 'values'. The
@@ -339,7 +373,15 @@ def _make_comparison_generation_handler(generator_llm: Any):
         normalized_comparisons = []
         for criterion in payload.criteria:
             item = by_criterion[criterion]
-            normalized_values = _normalize_source_values(item.values, list(payload.sources))
+            if worker_registry is not None:
+                normalized_out = await execute_worker(
+                    worker_registry,
+                    "normalize_source_keys",
+                    NormalizeSourceKeysInput(values=item.values, sources=list(payload.sources)),
+                )
+                normalized_values = normalized_out.normalized
+            else:
+                normalized_values = _normalize_source_values(item.values, list(payload.sources))
             if normalized_values is None:
                 raise TaskExecutionError(
                     "The model returned a comparison with unexpected source keys."
@@ -371,6 +413,28 @@ def register_workflow_workers(agent_system: Any) -> WorkerRegistry:
     """
     registry = WorkerRegistry()
     generator_llm = getattr(agent_system, "generator_llm", None)
+    # Deterministic verifier workers (Milestone 9 #3).
+    registry.register(
+        WorkerSpec(
+            name="normalize_source_keys",
+            version="1.0.0",
+            kind=WorkerKind.SCRIPT,
+            input_schema=NormalizeSourceKeysInput,
+            output_schema=NormalizeSourceKeysOutput,
+            handler=_normalize_source_keys_handler,
+        )
+    )
+    registry.register(
+        WorkerSpec(
+            name="citation_verifier",
+            version="1.0.0",
+            kind=WorkerKind.SCRIPT,
+            input_schema=CitationVerifierInput,
+            output_schema=CitationVerifierOutput,
+            handler=_citation_verifier_handler,
+        )
+    )
+    register_verdict_shape(registry)
     registry.register(
         WorkerSpec(
             name="extraction_generation",
@@ -399,7 +463,7 @@ def register_workflow_workers(agent_system: Any) -> WorkerRegistry:
             kind=WorkerKind.LLM,
             input_schema=ComparisonGenerationInput,
             output_schema=ComparisonGenerationOutput,
-            handler=_make_comparison_generation_handler(generator_llm),
+            handler=_make_comparison_generation_handler(generator_llm, registry),
             budget_class=BudgetClass.LLM_CALLS,
         )
     )

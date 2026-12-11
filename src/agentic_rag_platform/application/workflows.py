@@ -20,8 +20,10 @@ from ..domain.tasks import (
 )
 from ..domain.workers import BudgetExceededError, WorkerRef
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
-from ..retrieval.graph import bind_critic_llm, try_parse_critic_verdict
+from ..retrieval.graph import bind_critic_llm
+from ..retrieval.graph_workers import VerdictShapeInput
 from .workers import (
+    CitationVerifierInput,
     ComparisonGenerationInput,
     RenderOutputInput,
     TaskExecutionError,
@@ -247,13 +249,27 @@ def build_task_registry(
             warnings.append(
                 "Critic output was malformed; answer returned without critic verification."
             )
+        citations = _citations(chunks)
+        verified = await execute_worker(
+            workers,
+            "citation_verifier",
+            CitationVerifierInput(
+                cited_sources=[c.source for c in citations],
+                retrieved_sources=[chunk["source"] for chunk in chunks],
+            ),
+        )
+        if not verified.consistent:
+            warnings.append(
+                "Citation verifier: cited sources not in retrieved set: "
+                + ", ".join(verified.missing_sources)
+            )
         return _response(
             request,
             RetrieveAnswerResult(
                 task_type="retrieve_answer",
                 answer=state["generation"],
             ),
-            _citations(chunks),
+            citations,
             warnings=warnings,
             retrieved_chunk_count=retrieved_chunk_count,
             critic_passed=(
@@ -390,7 +406,13 @@ def build_task_registry(
                 record_llm_usage(
                     span, critic_response, prompt_text=critic_prompt, operation="critic"
                 )
-                verdict = try_parse_critic_verdict(_model_text(critic_response))
+                verdict = (
+                    await execute_worker(
+                        workers,
+                        "verdict_shape",
+                        VerdictShapeInput(raw_text=_model_text(critic_response)),
+                    )
+                ).verdict
             except Exception:  # noqa: BLE001 - schema binding unsupported: plain retry
                 verdict = None
             if verdict is None:
@@ -398,7 +420,13 @@ def build_task_registry(
                 record_llm_usage(
                     span, critic_response, prompt_text=critic_prompt, operation="critic"
                 )
-                verdict = try_parse_critic_verdict(_model_text(critic_response))
+                verdict = (
+                    await execute_worker(
+                        workers,
+                        "verdict_shape",
+                        VerdictShapeInput(raw_text=_model_text(critic_response)),
+                    )
+                ).verdict
         warnings: list[str] = []
         if verdict is None:
             critic_passed = None
@@ -419,6 +447,20 @@ def build_task_registry(
                 )
 
         all_chunks = [chunk for chunks in evidence_by_source.values() for chunk in chunks]
+        citations = _citations(all_chunks)
+        verified = await execute_worker(
+            workers,
+            "citation_verifier",
+            CitationVerifierInput(
+                cited_sources=[c.source for c in citations],
+                retrieved_sources=[chunk["source"] for chunk in all_chunks],
+            ),
+        )
+        if not verified.consistent:
+            warnings.append(
+                "Citation verifier: cited sources not in retrieved set: "
+                + ", ".join(verified.missing_sources)
+            )
         result = CompareResult(
             task_type="compare",
             summary=payload["summary"],
@@ -427,7 +469,7 @@ def build_task_registry(
         return _response(
             request,
             result,
-            _citations(all_chunks),
+            citations,
             warnings=warnings,
             retrieved_chunk_count=retrieved_chunk_count,
             critic_passed=critic_passed,
