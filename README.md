@@ -272,6 +272,9 @@ Shipped in this repository today:
 
 - **Typed task API** — `retrieve_answer`, `extract`, and `compare` over
   cited, profile-driven retrieval, plus the legacy `/api/v1/query`.
+  Workflows are composed from registered, versioned workers and
+  pipelines (code-reviewed composition only — no dynamic loading) with
+  per-worker timeout/retry governance and span/token attribution.
   Critics bind a JSON-schema response format with one bounded plain
   retry; malformed-after-retry returns `critic_passed=null` with a
   visible warning instead of a false rejection.

@@ -124,6 +124,41 @@ Async work runs through a DB-backed queue in the app DB:
    day before spending more (soft budget: unmeasured usage is surfaced
    in telemetry but never blocks alone).
 
+## Worker and pipeline model (Milestone 7)
+
+Existing execution units are registered as **versioned workers**
+(`domain/workers.py`): a `WorkerSpec` declares name/version, kind
+(`script|model|llm|hybrid`), Pydantic input/output schemas, a handler,
+and governance metadata (`timeout_s`, `max_retries`, `budget_class`,
+`tenant_scoped`). Registries are bounded and code-only — duplicate
+`(name, version)` registrations are rejected, and there is no dynamic
+loading or YAML-defined behaviour.
+
+- **Graph workers** (`retrieval/graph_workers.py`): the seven
+  LangGraph node methods (`intent_routing`, `retrieval`, `rerank`,
+  `generator`, `critic`, `rewrite`, `reject`) registered with DTO
+  adapters that preserve partial state-update semantics.
+- **Pipeline compiler** (`retrieval/pipeline.py`): a `PipelineSpec`
+  is ordered worker refs + edges + conditional routes keyed by named
+  code predicates. `compile_pipeline` resolves every worker and
+  predicate up front (unknown names fail at compile time) and builds
+  the `StateGraph` through the same `_trace_node` instrumentation.
+  `build_graph`/`build_retrieval_graph` are compiled defaults
+  (answer pipeline with the `critic_route` predicate; retrieval-only
+  pipeline for extract/compare). Worker names are unique within a
+  pipeline even across versions — the LangGraph node key is the name.
+- **Workflow-step workers** (`application/workers.py`): extraction
+  generation/validation, comparison generation, and markdown
+  rendering, composed by the workflow handlers via `execute_worker`.
+- **Governance** (`domain/workers.py:run_worker`): every execution
+  runs under its spec timeout (async directly, sync via threadpool),
+  bounded retries for timeout/connection-class failures only
+  (validation/evidence failures never retry), and a `worker.<name>`
+  span carrying duration, outcome, attempts, and per-worker token
+  delta. A conformance kit (`tests/unit/test_worker_conformance.py`)
+  demonstrates registering a new worker/pipeline in tests following
+  only these contracts.
+
 ## Supported topologies
 
 | Topology | Services | Vector store / app DB | Auth posture | Use |

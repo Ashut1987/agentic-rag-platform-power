@@ -139,6 +139,21 @@ torch-free API image (ONNX runtime default — a materially smaller
 attack surface than a full torch install), pinned HF model revisions,
 and CI secret/dependency/CodeQL/container scanning.
 
+### Worker/plugin boundary (Milestone 7)
+
+Workers and pipelines are **trusted in-repo code, not plugins**.
+Registration requires deploying Python code (a `WorkerSpec` carries a
+callable handler; `register_pipeline()` takes a code-built
+`PipelineSpec` whose conditional routes name reviewed predicate
+functions). There is no hot-loading, no YAML-loaded behaviour, no
+LLM-chosen routing, and no tool/credential brokering for workers.
+Registering a worker is therefore a code-review act with the same
+trust as any library code in the image; per-worker timeouts/retries
+bound runaway execution but are not a sandbox against malicious code.
+Tenant context reaches workers only through the same principal
+propagation as before (`tenant_scoped` specs read the propagated
+tenant from state/context).
+
 ## Explicit non-claims
 
 - **Not** an internet-facing multi-tenant SaaS. The supported shapes

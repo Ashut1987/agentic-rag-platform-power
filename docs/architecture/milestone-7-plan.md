@@ -1,6 +1,6 @@
 # Milestone 7 — WorkerSpec & Pipeline Compiler (Multi-Agent Phase A)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#3 merged in PRs #22–#24, #4 implemented on its branch)
+- Status: **Implemented** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#4 merged in PRs #22–#26, #5 implemented on its branch — complete on merge)
 - Baseline: `main` @ `d2dca8e` (M6 merged; 191 unit tests green; ~8.5/10)
 - Target: the kernel's steps become **executable, versioned workers**
   composed into pipelines — behaviour-identical for the existing three
@@ -10,7 +10,7 @@
 - Process (from M6 review): **one PR per item**, each behaviour-preserving
   unless stated, suite green at every merge.
 
-## Delivered (none yet — plan)
+## Delivered (all five items; #1–#4 merged, #5 on its branch)
 
 | # | Item | Gain | Effort |
 |---|---|---|---|
@@ -127,6 +127,21 @@
   "registered workers/pipelines, code-reviewed composition".
 - Acceptance: a new worker can be added in a test following only the docs;
   suite + golden-path CI green.
+- **Implemented (item #5 PR):** `tests/unit/test_worker_conformance.py`
+  — copyable `assert_*` helpers (contract, schema round-trip, timeout,
+  retry-policy classification, budget class, tenant-context
+  propagation) demonstrated on dummy script/llm workers plus an
+  external-style worker+pipeline registered and compiled entirely in
+  the test. Docs truth pass: overview worker/pipeline model section,
+  repository-guide rows, threat-model worker/plugin boundary
+  (trusted in-repo code, no hot-loading).
+
+## Claims register additions (Milestone 7)
+
+**Approved — shipped:** "registered workers/pipelines, code-reviewed
+composition" with per-worker timeout/retry governance and span/token
+attribution. **Not added:** any plugin, dynamic-loading, LLM-routing,
+or autonomous-agent claims — all remain non-targets below.
 
 ## Follow-ups (tracked, from item #4 review)
 
@@ -167,7 +182,11 @@
 ## Exit criteria for 8.5+ → next milestone
 
 1. All five items merged as separate PRs, suite + golden-path CI green.
+   _(Items #1–#4 merged in PRs #22–#26; #5 on its branch — suite and
+   golden-path green at each step, verified in CI.)_
 2. A dummy external-style worker registered in tests passes the conformance
-   kit without touching kernel code.
+   kit without touching kernel code. _(Done in #5:
+   `test_external_style_worker_and_pipeline_without_kernel_changes`.)_
 3. Docs describe the worker/pipeline model accurately; claims register
    updated; freeze lifted for Milestone 8 (Phase B) planning.
+   _(Docs done in #5; freeze lifts on #5 merge.)_
