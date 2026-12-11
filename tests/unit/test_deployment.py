@@ -108,6 +108,41 @@ class FakeModelTests(unittest.TestCase):
         payload = {"messages": [{"role": "user", "content": "How much annual leave?"}]}
         self.assertIn("24 days", fake.fake_completion(payload))
 
+    def test_poison_smoke_marker_returns_500_over_http(self):
+        import json
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+
+        fake = _load_fake_server()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), fake.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions"
+
+            def post(content):
+                request = urllib.request.Request(
+                    base,
+                    data=json.dumps(
+                        {"model": "fake-model", "messages": [{"role": "user", "content": content}]}
+                    ).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                return urllib.request.urlopen(request, timeout=5)
+
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                post("poison-smoke this request must fail")
+            self.assertEqual(caught.exception.code, 500)
+
+            with post("How much annual leave?") as response:
+                body = json.loads(response.read().decode())
+            self.assertIn("24 days", body["choices"][0]["message"]["content"])
+        finally:
+            server.shutdown()
+
     def test_malformed_mode(self):
         fake = _load_fake_server()
         payload = {"messages": [{"role": "user", "content": "unsupported_claims"}]}
@@ -150,6 +185,46 @@ class SmokeClientTests(unittest.TestCase):
             )
         self.assertEqual(result["job_id"], "job-1")
         self.assertEqual(http.call_count, len(responses))
+
+    def test_smoke_poison_check_dead_letters_and_lists_events(self):
+        responses = [
+            (200, {"access_token": "acme-tok"}),
+            (
+                200,
+                {
+                    "generation": "24 days",
+                    "sources": [{"source": "sample-corpus/employee-handbook.txt"}],
+                },
+            ),
+            (202, {"id": "job-1", "status": "queued"}),
+            (
+                200,
+                {
+                    "id": "job-1",
+                    "status": "succeeded",
+                    "attempts": 1,
+                    "result": {"result": {"answer": "24"}},
+                },
+            ),
+            (200, {"summary": {"total_requests": 3}, "recent_requests": [{"request_id": "x"}]}),
+            (200, {"access_token": "globex-tok"}),
+            (404, {"detail": "Job not found."}),
+            (200, {"generation": "insufficient evidence", "sources": []}),
+            (202, {"id": "poison-1", "status": "queued"}),
+            (200, {"id": "poison-1", "status": "dead_lettered", "attempts": 3}),
+            (200, [{"event": "queued"}, {"event": "dead_lettered"}]),
+            (200, [{"id": "poison-1", "status": "dead_lettered"}]),
+        ]
+        with patch.object(deployment, "_http_json", side_effect=responses) as http:
+            result = deployment.run_smoke(
+                acme_email="owner@acme.test",
+                acme_password="acme-pw",  # pragma: allowlist secret
+                globex_email="owner@globex.test",
+                globex_password="globex-pw",  # pragma: allowlist secret
+                poison_check=True,
+            )
+        self.assertEqual(http.call_count, len(responses))
+        self.assertIn("poison job dead-lettered after retries", result["checks"])
 
 
 if __name__ == "__main__":

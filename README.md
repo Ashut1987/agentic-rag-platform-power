@@ -292,6 +292,12 @@ Shipped in this repository today:
 - **Durable async jobs** — DB-backed queue with leases/heartbeats,
   backoff retries, per-tenant idempotency, cooperative cancellation,
   persisted submitter scopes, and terminal-payload purge.
+- **Master dispatcher** — claim-time routing by task + persisted
+  tenant stake (fail-closed on unknown presets), per-job budgets
+  and deadlines (deadline/token/`llm_calls`, stake-preset defaults),
+  dead-lettering with a `job_events` audit trail and events endpoint,
+  cron scheduling via the worker poller (CLI-administered), and
+  health alerts (lease-spike/stall/zero-output, optional webhook).
 - **Deployment** — demo and accelerator Compose profiles (see below),
   first-boot scripts (PowerShell and bash wrappers over one shared
   Python deployment core), a codified accelerator smoke test, an

@@ -165,6 +165,34 @@ loading or YAML-defined behaviour.
   demonstrates registering a new worker/pipeline in tests following
   only these contracts.
 
+## Master dispatcher (Milestone 8)
+
+The job worker is the master dispatcher. At claim time it resolves,
+in order: tenant **stake** (persisted on the tenant row — preset,
+data classification, retention; NULL = deployment global), a
+**route** (`jobs/dispatcher.py`: pure `(task_type, stake_preset) →
+pipeline` table, task-default fallback, unknown presets fail closed
+terminally), and a **job budget** (deadline/token/`max_llm_calls`
+from stake-preset defaults overriding deployment settings; checked
+in `run_worker` before LLM/hybrid workers and recorded per worker —
+expired-before-start jobs fail terminally with a budget reason).
+Execution still goes through the workflow registry handlers by
+default (sync API path unchanged); a non-default stake route for
+`retrieve_answer` executes the routed compiled pipeline instead.
+
+Around that core: **dead-lettering** (transient retries exhausted →
+distinct terminal `dead_lettered` status, queryable via
+`?status=dead_lettered`), the **`job_events` audit trail**
+(actor-stamped lifecycle transitions, `GET /api/v1/jobs/{id}/events`,
+metadata only, purged 30 days after payload retention), a
+**scheduler** (`scheduled_jobs` table + worker poller materialising
+due cron schedules idempotently with skip-missed policy; admin via
+`agentic-rag-worker schedules` CLI only), and **health alerts**
+(lease-spike, stall, and zero-output detectors emitting structured
+warnings plus an optional metadata-only webhook that can never block
+execution). Routing remains deterministic software — by task and
+stake only, never LLM-chosen.
+
 ## Supported topologies
 
 | Topology | Services | Vector store / app DB | Auth posture | Use |

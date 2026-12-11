@@ -1,6 +1,6 @@
 # Milestone 8 — Master Dispatcher (Multi-Agent Phase B)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#5 merged in PRs #28–#32, #6 implemented on its branch)
+- Status: **Implemented** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#6 merged in PRs #28–#33, #7 implemented on its branch — complete on merge)
 - Baseline: `main` @ `990e2fd` (M7 merged; 234 unit tests green; ~8.6/10)
 - Target: the job worker becomes a **master dispatcher** — it routes work by
   task + tenant stake, enforces per-job budgets/deadlines, dead-letters
@@ -8,7 +8,7 @@
   assignment. Still deterministic software: no LLM-chosen routing.
 - Process: **one PR per item**, suite + golden-path CI green at every merge.
 
-## Delivered (item #1 implemented; #2–#7 pending, one PR each)
+## Delivered (all seven items; #1–#6 merged, #7 on its branch)
 
 | # | Item | Gain | Effort |
 |---|---|---|---|
@@ -141,7 +141,8 @@
   skipped (next computed from now, at most one catch-up job).
   Admin via `agentic-rag-worker schedules list|add|remove` CLI (no
   new HTTP surface); tenant resolved by slug at add time. Sole new
-  dependency: `croniter>=7,<8` (requirements.txt, single source).
+  dependency: `croniter>=7,<8` (requirements.txt + the
+  requirements-api.txt subset, guarded by a subset-parity test).
 
 ### #6 Health alert hooks (minimal)
 - Generic detectors in the worker loop: expired-lease reclaim spikes,
@@ -173,6 +174,27 @@
   additions limited to shipped dispatcher behaviour; still non-claims:
   multi-host scale-out (single-host store remains), hard budget guarantees
   (soft), LLM routing, plugin/tool registry (Phase C/D).
+- **Implemented (item #7 PR):** overview dispatcher-model section,
+  threat-model scheduler/webhook boundaries, README dispatcher bullet
+  and soft-budget wording, repository-guide rows. Exit criterion 3
+  demonstration added to the golden-path smoke: the fake model 500s on
+  a `poison-smoke` marker (CI only, `--poison-check`), so the smoke
+  proves a job dead-letters after exhausting retries and that the
+  events endpoint + `?status=dead_lettered` listing expose it.
+
+## Claims register additions (Milestone 8)
+
+**Approved — shipped:** claim-time routing by task + persisted tenant
+stake (fail-closed on unknown presets); per-job deadlines and
+soft token/LLM-call budgets with stake-preset defaults; dead-letter
+state with full `job_events` audit trail and events endpoint;
+cron scheduling via the worker poller (CLI-administered, idempotent
+firing, skip-missed); health alerts (lease-spike/stall/zero-output)
+to log + optional metadata-only webhook.
+**Still non-claims:** multi-host scale-out (single-host stores remain);
+hard budget guarantees (soft, blind where usage is unmeasured);
+LLM routing or model routing by content; plugin/dynamic worker
+loading or tool/credential brokering (Phase C/D).
 
 ## Non-targets (unchanged discipline)
 
@@ -199,10 +221,26 @@
 - **Freeze:** items land in order #1→#7, one PR each; Phase C planning
   starts only when #4's audit trail is live (it is Phase C's input).
 
+## Follow-ups (tracked, non-blocking)
+
+- **Golden-path duration watch:** the poison-smoke dead-letter proof
+  adds retry-backoff + poll time (~15–30s) to every golden-path run.
+  Current job duration is ~5 min against a 30-min timeout — acceptable
+  for the proof it buys. If duration creeps toward ~10 min, speed the
+  poison path up (e.g. seed the poison job via the store with
+  `max_attempts=1` during smoke setup instead of the API-default 3).
+- Requirements-subset generation is folded into the god-module split
+  tracked in `milestone-6-plan.md` (generate `requirements-api.txt`
+  from `requirements.txt` when `deployment.py` is next touched).
+
 ## Exit criteria
 
 1. All seven items merged as separate PRs; suite + golden-path CI green.
+   _(#1–#6 merged in PRs #28–#33, each 10/10 CI incl. golden path; #7 on
+   its branch.)_
 2. A dummy second pipeline routes by stake preset in tests without kernel
-   edits outside the routing table.
+   edits outside the routing table. _(Done in #2: dummy_pipe routing.)_
 3. Dead-letter and events endpoints demonstrated in the smoke test.
+   _(Done in #7: CI fake-model poison check in the golden path.)_
 4. Docs/claims accurate; freeze lifts for Milestone 9 (Phase C) planning.
+   _(Docs/claims done in #7; freeze lifts on #7 merge.)_

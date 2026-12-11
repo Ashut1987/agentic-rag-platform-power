@@ -154,6 +154,23 @@ Tenant context reaches workers only through the same principal
 propagation as before (`tenant_scoped` specs read the propagated
 tenant from state/context).
 
+### Scheduler and webhook boundaries (Milestone 8)
+
+- **Scheduler admin is operator CLI, not HTTP.** Schedules are created
+  via `agentic-rag-worker schedules add` on the host/container —
+  the same trust level as deploying code. Payload templates are
+  stores as JSON and must be secret-free by construction; materialised
+  jobs carry the schedule's tenant and least-privilege scopes, and
+  firing is idempotency-keyed + CAS-advanced so a compromised or
+  duplicated poller cannot double-execute a slot.
+- **Alert webhook is an egress boundary.** `ALERT_WEBHOOK_URL` POSTs
+  carry event metadata only (kind, timestamps, job/schedule names,
+  counts) — never prompts, payloads, or results. The URL itself may
+  embed a token and is therefore a secret in the env file; only
+  http/https schemes are accepted, deliveries time out at 3s, and
+  failures are logged and swallowed so alerting availability never
+  gates job execution.
+
 ## Explicit non-claims
 
 - **Not** an internet-facing multi-tenant SaaS. The supported shapes

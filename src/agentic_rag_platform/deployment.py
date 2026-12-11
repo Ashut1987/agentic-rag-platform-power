@@ -507,6 +507,7 @@ def run_smoke(
     smoke_query: str = "How many annual leave days, and max carry-forward?",
     smoke_source: str = "sample-corpus/employee-handbook.txt",
     smoke_expect: str = "24",
+    poison_check: bool = False,
 ) -> Dict[str, Any]:
     checks: List[str] = []
 
@@ -585,6 +586,49 @@ def run_smoke(
         status == 200 and smoke_source not in sources,
         f"{globex_slug} query has no {acme_slug} corpus sources",
     )
+    if poison_check:
+        # Milestone 8 exit criterion: dead-letter + events demonstrated in
+        # the (CI fake-model) smoke. The fake model 500s on the poison
+        # marker, so the job exhausts retries and dead-letters.
+        print("== Poison job dead-letters (fake-model smoke only) ==")
+        status, poison = _http_json(
+            "POST",
+            f"{base_url}/api/v1/tasks/async",
+            headers={**acme, "Idempotency-Key": f"smoke-poison-{secrets.token_hex(4)}"},
+            body={
+                "task_type": "retrieve_answer",
+                "query": "poison-smoke this request must fail",
+                "source": smoke_source,
+                "output_format": "json",
+            },
+        )
+        check(status == 202, f"poison job queued (id={poison.get('id')})")
+        deadline = time.monotonic() + job_timeout_seconds
+        while poison.get("status") in {"queued", "running"}:
+            if time.monotonic() > deadline:
+                raise DeploymentError("SMOKE FAILED: poison job did not dead-letter in time")
+            time.sleep(5)
+            status, poison = _http_json(
+                "GET", f"{base_url}/api/v1/jobs/{poison['id']}", headers=acme
+            )
+        check(poison.get("status") == "dead_lettered", "poison job dead-lettered after retries")
+        status, events = _http_json(
+            "GET", f"{base_url}/api/v1/jobs/{poison['id']}/events", headers=acme
+        )
+        event_kinds = [e.get("event") for e in events] if isinstance(events, list) else []
+        check(
+            status == 200 and "dead_lettered" in event_kinds,
+            "events endpoint shows the dead_lettered transition",
+        )
+        status, listed = _http_json(
+            "GET", f"{base_url}/api/v1/jobs?status=dead_lettered", headers=acme
+        )
+        listed_ids = [row.get("id") for row in listed] if isinstance(listed, list) else []
+        check(
+            status == 200 and poison.get("id") in listed_ids,
+            "jobs list filter finds the dead-lettered job",
+        )
+
     print("\nSMOKE PASSED: accelerator golden path + tenant isolation verified.")
     return {"checks": checks, "job_id": job.get("id")}
 
@@ -691,6 +735,7 @@ def ci_golden_path(*, compose_file: Path = DEFAULT_COMPOSE) -> Dict[str, Any]:
             globex_email="owner@globex.test",
             globex_password=globex_pw,
             job_timeout_seconds=600,
+            poison_check=True,
         )
     except Exception:
         print("--- compose logs (api/worker/postgres, tail 120) ---")
@@ -748,6 +793,11 @@ def main() -> None:
     p_smoke.add_argument("--globex-email", required=True)
     p_smoke.add_argument("--globex-password", required=True)
     p_smoke.add_argument("--job-timeout-seconds", type=int, default=300)
+    p_smoke.add_argument(
+        "--poison-check",
+        action="store_true",
+        help="Also verify dead-letter + events (requires the fake model fixture)",
+    )
 
     p_ci = sub.add_parser(
         "ci-golden-path", help="End-to-end CI golden path with the fake model fixture"
@@ -778,6 +828,7 @@ def main() -> None:
                 globex_email=args.globex_email,
                 globex_password=args.globex_password,
                 job_timeout_seconds=args.job_timeout_seconds,
+                poison_check=args.poison_check,
             )
         elif args.command == "ci-golden-path":
             ci_golden_path(compose_file=Path(args.compose_file))

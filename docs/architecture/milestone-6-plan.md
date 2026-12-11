@@ -69,7 +69,11 @@ Tracked, deliberately not in this PR:
 - **God-module split** — `deployment.py` (~760 lines) and
   `onboarding.py` (~520) to be split by cohesion (core / smoke / CI)
   when next touched substantively; the shared-core seams (env,
-  compose, smoke, CI) already mark the fault lines.
+  compose, smoke, CI) already mark the fault lines. Fold in:
+  generate `requirements-api.txt` from `requirements.txt` (minus the
+  UI/torch stacks) at build/release time instead of maintaining the
+  curated subset by hand — the subset-parity test guards the class
+  until then (drift shipped a missing croniter in M8 #5).
 - **Process** — Milestone 6 landed as one ~58-file PR (mitigated by
   per-item commits). Future milestones: one PR per item.
 
