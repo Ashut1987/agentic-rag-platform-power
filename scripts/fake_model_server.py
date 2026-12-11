@@ -83,6 +83,11 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             payload = {}
         prompt = _prompt_text(payload)
+        if "poison-smoke" in prompt:
+            # Smoke-only poison pill: forces the worker retry path to
+            # exhaustion so the golden path can demonstrate dead-lettering.
+            self._send_json({"error": {"message": "poison smoke fixture failure"}}, status=500)
+            return
         content = fake_completion(payload)
         prompt_tokens = max(1, len(prompt) // 4)
         completion_tokens = max(1, len(content) // 4)
