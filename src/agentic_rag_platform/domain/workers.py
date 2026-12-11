@@ -103,6 +103,18 @@ class WorkerRegistry:
         self._workers[key] = spec
         return spec
 
+    def replace(self, spec: WorkerSpec) -> WorkerSpec:
+        """Swap the handler/contract of an existing (name, version).
+
+        This is the substitution seam tests and future pipelines use to
+        fake a worker by name/version without touching callers.
+        """
+        key = (spec.name, spec.version)
+        if key not in self._workers:
+            raise KeyError(f"Unknown worker: {spec.name}@{spec.version}")
+        self._workers[key] = spec
+        return spec
+
     def get(self, name: str, version: str) -> WorkerSpec:
         try:
             return self._workers[(name, version)]

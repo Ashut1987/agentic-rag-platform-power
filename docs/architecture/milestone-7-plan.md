@@ -1,6 +1,6 @@
 # Milestone 7 — WorkerSpec & Pipeline Compiler (Multi-Agent Phase A)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; item #1 implemented on `feature/milestone-7-item1`)
+- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#2 implemented, #1 merged in PR #22)
 - Baseline: `main` @ `d2dca8e` (M6 merged; 191 unit tests green; ~8.5/10)
 - Target: the kernel's steps become **executable, versioned workers**
   composed into pipelines — behaviour-identical for the existing three
@@ -49,6 +49,22 @@
 - Acceptance: test fakes can substitute a worker by name/version in tests;
   all 191 existing tests pass unchanged in behaviour (test edits only where
   substitution seams require).
+- **Implemented (item #2 PR):** graph nodes registered in
+  `retrieval/graph_workers.py` (`intent_routing` script, `retrieval`/
+  `rerank` hybrid, `generator`/`critic`/`rewrite` llm with budget class
+  and timeouts from settings, `reject` script; all tenant-scoped) and
+  the graph builds nodes through the registry (DTO round-trip,
+  partial-update semantics preserved, `_trace_node` instrumentation
+  unchanged). Extract/compare inline units moved to
+  `application/workers.py` as workers (`extraction_generation`,
+  `validate_extraction_schema`, `comparison_generation`,
+  `render_output`); workflow handlers compose via `execute_worker`;
+  `TaskExecutionError`/payload models/`render_markdown` moved with
+  re-exports so existing imports are unchanged. Substitution seams:
+  `WorkerRegistry.replace`, `graph.worker_registry`, and
+  `TaskWorkflowRegistry.worker_registry`. Tenant propagation and
+  substitution covered in `tests/unit/test_graph_workers.py`; zero
+  existing tests edited.
 
 ### #3 Pipeline definitions + compiler
 - `PipelineSpec`: name, version, ordered worker refs, conditional routes as

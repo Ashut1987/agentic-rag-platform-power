@@ -40,14 +40,16 @@ on the repository root being on `sys.path`.
 | `domain/tasks.py` | Request, response, citation, and result schemas for `retrieve_answer`, `extract`, `compare` |
 | `domain/profiles.py` | Versioned retrieval-profile contracts and hard constraints |
 | `domain/workers.py` | WorkerSpec contract, WorkerRef, and bounded WorkerRegistry (Milestone 7 #1) |
-| `application/workflows.py` | Explicit bounded workflow registry, output validation, critic handling, Markdown rendering |
+| `application/workflows.py` | Explicit bounded workflow registry; handlers compose workflow-step workers |
+| `application/workers.py` | Workflow-step workers (extraction/comparison generation, schema validation, rendering) and shared payload/validation helpers |
 | `providers/vector_store.py` | `VectorStore` port and Pinecone adapter |
 | `providers/pgvector_store.py` | pgvector adapter with hybrid keyword search for RRF fusion |
 | `providers/embeddings.py` | Embedding provider port; HuggingFace and ONNX adapters with pinned revisions |
 | `providers/llm.py` | OpenAI-compatible LLM provider construction |
 | `providers/reranking.py` | Reranker port; lexical, cross-encoder, and ONNX adapters |
 | `retrieval/service.py` | Profile-driven retrieval execution (candidates, fusion, rerank, expansion) |
-| `retrieval/graph.py` | LangGraph generation/critic workflow; schema-bound critic with bounded fallback |
+| `retrieval/graph.py` | LangGraph generation/critic workflow; schema-bound critic with bounded fallback; nodes resolved via the graph worker registry |
+| `retrieval/graph_workers.py` | Graph-node WorkerSpecs wrapping ProductionAgentGraph node methods (DTO adapters) |
 | `retrieval/embeddings.py` | Lazy embedding wrapper used by the graph |
 | `ingestion/service.py` | TXT/PDF/DOCX loading, chunking, embedding, staged upsert, namespace activation |
 | `ingestion/chunkers.py` | Token-aware recursive chunker implementations |
@@ -94,6 +96,7 @@ autonomous agent.
 | `tests/unit/test_request_metrics.py` | Telemetry recording, dashboard aggregates, token totals |
 | `tests/unit/test_tracing.py` | Span attributes and LLM usage accounting |
 | `tests/unit/test_workers.py` | WorkerSpec contract validation, registry semantics, WorkflowStep worker-ref backward compatibility |
+| `tests/unit/test_graph_workers.py` | Graph/workflow worker registration, substitution seams, tenant propagation through workers |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |

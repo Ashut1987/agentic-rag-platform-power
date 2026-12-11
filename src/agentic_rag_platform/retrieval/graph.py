@@ -21,6 +21,7 @@ from ..storage.active_namespace import (
     TenantActiveNamespaceStore,
     tenant_namespace,
 )
+from .graph_workers import GraphWorkerInput, register_graph_workers
 from .service import RetrievalService, RetrievedChunk
 
 load_dotenv()
@@ -131,7 +132,7 @@ def _local_health_url(base_url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path + "/health", "", ""))
 
 
-def _trace_node(name: str, fn):
+def _trace_node(name: str, fn, graph: Any = None):
     """Wrap a graph node so each execution is a span with result signals."""
 
     async def wrapped(state):
@@ -154,7 +155,7 @@ def _trace_node(name: str, fn):
             if "loop_count" in result:
                 observed["graph.loop_count"] = int(result["loop_count"])
             if name in {"retrieval", "rerank"}:
-                graph_obj = getattr(fn, "__self__", None)
+                graph_obj = graph or getattr(fn, "__self__", None)
                 profile = getattr(graph_obj, "retrieval_profile", None) if graph_obj else None
                 if profile is not None:
                     observed["retrieval.profile"] = profile.profile_id
@@ -205,6 +206,9 @@ class ProductionAgentGraph:
             temperature=0.0,
             timeout=self.critic_timeout_seconds,
         )
+        # Milestone 7 #2: node methods registered as workers; the graph
+        # builds its nodes through this registry (substitution seam).
+        self.worker_registry = register_graph_workers(self)
 
     def worst_case_llm_seconds(self) -> float:
         """Return the worst-case LLM time for one retrieve_answer request."""
@@ -472,13 +476,41 @@ class ProductionAgentGraph:
             "embeddings": check_embeddings(),
         }
 
+    def _worker_registry(self):
+        registry = getattr(self, "worker_registry", None)
+        if registry is None:
+            registry = register_graph_workers(self)
+            self.worker_registry = registry
+        return registry
+
+    def _node_fn(self, name: str):
+        """Resolve a node through the worker registry (Milestone 7 #2).
+
+        The spec is resolved at build time, so `worker_registry.replace`
+        before building substitutes the node's handler — the seam tests
+        and future pipelines use. Execution semantics (DTO round-trip,
+        partial-update merge) are identical to calling the method.
+        """
+        spec = self._worker_registry().resolve(name, "1.0.0")
+
+        async def node(state):
+            payload = GraphWorkerInput.model_validate(state)
+            result = spec.handler(payload)
+            if asyncio.iscoroutine(result):
+                result = await result
+            return result.model_dump(exclude_none=True)
+
+        return node
+
     def build_retrieval_graph(self):
         """Build the retrieval/rerank-only graph used by non-answer workflows."""
 
         workflow = StateGraph(GraphState)
-        workflow.add_node("intent_routing", _trace_node("intent_routing", self.intent_routing_node))
-        workflow.add_node("retrieval", _trace_node("retrieval", self.retrieval_node))
-        workflow.add_node("rerank", _trace_node("rerank", self.rerank_node))
+        workflow.add_node(
+            "intent_routing", _trace_node("intent_routing", self._node_fn("intent_routing"), self)
+        )
+        workflow.add_node("retrieval", _trace_node("retrieval", self._node_fn("retrieval"), self))
+        workflow.add_node("rerank", _trace_node("rerank", self._node_fn("rerank"), self))
 
         workflow.set_entry_point("intent_routing")
         workflow.add_edge("intent_routing", "retrieval")
@@ -488,13 +520,15 @@ class ProductionAgentGraph:
 
     def build_graph(self):
         workflow = StateGraph(GraphState)
-        workflow.add_node("intent_routing", _trace_node("intent_routing", self.intent_routing_node))
-        workflow.add_node("retrieval", _trace_node("retrieval", self.retrieval_node))
-        workflow.add_node("rerank", _trace_node("rerank", self.rerank_node))
-        workflow.add_node("generator", _trace_node("generator", self.generation_node))
-        workflow.add_node("critic", _trace_node("critic", self.critic_node))
-        workflow.add_node("rewrite", _trace_node("rewrite", self.rewrite_node))
-        workflow.add_node("reject", _trace_node("reject", self.reject_node))
+        workflow.add_node(
+            "intent_routing", _trace_node("intent_routing", self._node_fn("intent_routing"), self)
+        )
+        workflow.add_node("retrieval", _trace_node("retrieval", self._node_fn("retrieval"), self))
+        workflow.add_node("rerank", _trace_node("rerank", self._node_fn("rerank"), self))
+        workflow.add_node("generator", _trace_node("generator", self._node_fn("generator"), self))
+        workflow.add_node("critic", _trace_node("critic", self._node_fn("critic"), self))
+        workflow.add_node("rewrite", _trace_node("rewrite", self._node_fn("rewrite"), self))
+        workflow.add_node("reject", _trace_node("reject", self._node_fn("reject"), self))
 
         workflow.set_entry_point("intent_routing")
         workflow.add_edge("intent_routing", "retrieval")
