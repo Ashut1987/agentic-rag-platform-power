@@ -1,6 +1,6 @@
 # Milestone 10 — First Overlay Application (Multi-Agent Phase D)
 
-- Status: **Complete pending merge of item #4** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39; items #1–#3 merged in PRs #40/#41/#42, #4 implemented on its branch)
+- Status: **Complete** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39; items #1–#4 merged in PRs #40–#43; released in v0.3.0)
 - Baseline: `main` @ `8689e4b` (M9 merged; 312 unit tests green at M9 close)
 - Target: prove the bootstrap claim end to end — a real application built
   entirely as an **overlay** on the kernel contracts (workers, pipelines,
@@ -129,6 +129,35 @@
 - **Packaging decision irreversibility:** once shipped in the wheel, the
   conformance module's API is a compatibility surface — keep it minimal
   (the current `assert_*` set) and versioned with the package.
+
+## Follow-ups for the real overlay build (review nits, non-blocking)
+
+Tracked 2026-12-11 from post-release review; none block the spike's
+contract-proof purpose, but the real overlay (its own repo) should
+close each explicitly:
+
+1. **Execute through the JobWorker claim path.** The spike
+   composition root (`examples/overlay-spike/overlay_spike/run.py`)
+   resolves dispatcher routing and then invokes the compiled
+   pipeline directly — it never runs under a worker claim.
+   The real overlay's first integration task should prove execution
+   via the worker claim path, inheriting stake budgets/deadlines,
+   `job_events` audit, intake guard and telemetry rather than only
+   demonstrating route resolution.
+2. **Own DTOs per worker.** Spike workers reuse `GraphWorkerInput`
+   (`extra="allow"`; `source_name` rides as an extra key read via
+   `model_dump`). Acceptable in a disposable spike; the real overlay
+   should define its own input/output schemas per worker, checked
+   with the shipped conformance kit
+   (`agentic_rag_platform.conformance`).
+3. **Client input form sync (external pack).** The client-facing
+   deliverables pack is kept outside this repo; its regeneration is
+   now unblocked because the canonical names are final in-repo:
+   G1 source fields = `SourceSpec` (`name`, `listing_urls`,
+   `parser`, `schedule`, `doc_types`, `enabled`) and G11 import =
+   `agentic_rag_platform.conformance`. Regenerate the external form
+   against those names the next time the pack is touched (~10 min);
+   not tracked as done in this repo.
 
 ## Exit criteria
 
