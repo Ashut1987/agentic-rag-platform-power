@@ -180,4 +180,42 @@ def register_graph_workers(graph: Any, registry: Optional[WorkerRegistry] = None
             handler=rewrite_fallback_handler,
         )
     )
+    register_verdict_shape(registry)
+    return registry
+
+
+class VerdictShapeInput(BaseModel):
+    raw_text: str
+
+
+class VerdictShapeOutput(BaseModel):
+    valid: bool
+    verdict: Optional[Dict[str, Any]] = None
+
+
+def verdict_shape_handler(payload: VerdictShapeInput) -> VerdictShapeOutput:
+    """Deterministic critic-verdict shape check (Milestone 9 #3).
+
+    Wraps the existing whole-response parser: malformed output is
+    reported as valid=False (never raised), preserving the critic's
+    malformed-after-retry semantics at every call site.
+    """
+    from .graph import try_parse_critic_verdict
+
+    parsed = try_parse_critic_verdict(payload.raw_text)
+    return VerdictShapeOutput(valid=parsed is not None, verdict=parsed)
+
+
+def register_verdict_shape(registry: WorkerRegistry) -> WorkerRegistry:
+    """Register the verdict_shape worker (shared by graph + workflow registries)."""
+    registry.register(
+        WorkerSpec(
+            name="verdict_shape",
+            version="1.0.0",
+            kind=WorkerKind.SCRIPT,
+            input_schema=VerdictShapeInput,
+            output_schema=VerdictShapeOutput,
+            handler=verdict_shape_handler,
+        )
+    )
     return registry

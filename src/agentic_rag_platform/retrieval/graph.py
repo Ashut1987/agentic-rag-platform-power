@@ -21,7 +21,7 @@ from ..storage.active_namespace import (
     TenantActiveNamespaceStore,
     tenant_namespace,
 )
-from .graph_workers import register_graph_workers
+from .graph_workers import VerdictShapeInput, register_graph_workers
 from .pipeline import (
     compile_pipeline,
     default_answer_pipeline,
@@ -331,6 +331,12 @@ class ProductionAgentGraph:
             )
         return {"generation": str(response.content)}
 
+    async def _verdict_from(self, raw_text: str) -> Optional[Dict[str, Any]]:
+        """Parse a critic verdict through the verdict_shape worker (M9 #3)."""
+        spec = self._worker_registry().resolve("verdict_shape", "1.0.0")
+        result = await run_worker(spec, VerdictShapeInput(raw_text=raw_text))
+        return result.verdict
+
     async def critic_node(self, state: GraphState) -> Dict[str, Any]:
         context = "\n\n".join(
             f"[{chunk['source']}#{chunk['chunk_index']}] {chunk['content']}"
@@ -362,7 +368,7 @@ class ProductionAgentGraph:
             try:
                 response = await (prompt | bind_critic_llm(self.critic_llm)).ainvoke(inputs)
                 record_llm_usage(span, response, prompt_text=prompt_text, operation="critic")
-                verdict = try_parse_critic_verdict(str(response.content))
+                verdict = await self._verdict_from(str(response.content))
             except Exception:  # noqa: BLE001 - schema binding unsupported: plain retry below
                 verdict = None
             if verdict is None:
@@ -370,7 +376,7 @@ class ProductionAgentGraph:
                 # or schema-rejected bound response.
                 response = await (prompt | self.critic_llm).ainvoke(inputs)
                 record_llm_usage(span, response, prompt_text=prompt_text, operation="critic")
-                verdict = try_parse_critic_verdict(str(response.content))
+                verdict = await self._verdict_from(str(response.content))
         if verdict is None:
             logger.warning("Critic output malformed after retry; answer returned unverified.")
             return {"critic_verdict": _malformed_verdict(), "critic_malformed": True}
