@@ -1,6 +1,6 @@
 # Milestone 10 — First Overlay Application (Multi-Agent Phase D)
 
-- Status: **Proposed** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39)
+- Status: **In progress** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39; items #1–#2 merged in PRs #40/#41, #3 implemented on its branch)
 - Baseline: `main` @ `8689e4b` (M9 merged; 312 unit tests green at M9 close)
 - Target: prove the bootstrap claim end to end — a real application built
   entirely as an **overlay** on the kernel contracts (workers, pipelines,
@@ -10,7 +10,7 @@
   proves the pattern before the real overlay build starts.
 - Process: **one PR per item**, suite + golden-path CI green at every merge.
 
-## Delivered (none yet — plan)
+## Delivered (items #1–#2 merged, #3 implemented on its branch, #4 pending)
 
 | # | Item | Gain | Effort |
 |---|---|---|---|
@@ -68,6 +68,18 @@
   edit, that edit is the milestone's real work and lands as its own PR.
 - Acceptance: spike runs end to end in CI (fake model, fixture corpus);
   kernel diff for app behaviour = zero outside items #1–#2.
+- **Implemented (item #3 PR):** `examples/overlay-spike/` — sources.yaml
+  (two fixture sources, one disabled), fixture documents, a fixture
+  parser worker + deterministic rules worker composed into a compiled
+  pipeline, and a composition root (`run_spike`) that loads sources,
+  registers schedules, materialises the due job, resolves dispatcher
+  routing by stake to the spike pipeline, executes parser→rules,
+  ingests through the kernel staged workers, and evaluates with the
+  kernel harness. Kernel diff for app behaviour: **zero** (no `src/`
+  changes in this PR) — if the spike had needed a kernel edit, it
+  would have landed separately per the plan. End to end in CI via
+  `tests/unit/test_overlay_spike.py` (fake embeddings/store; the
+  spike has no LLM workers, so no model endpoint is needed).
 
 ### #4 Docs/claims close-out
 - Overview/repository-guide: overlay application pattern section (how an

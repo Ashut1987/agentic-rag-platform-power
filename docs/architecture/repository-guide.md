@@ -108,7 +108,9 @@ autonomous agent.
 | `tests/unit/test_query_planner.py` | Query-planner pure functions, planner worker registration, graph-node composition (intent/rewrite fallback) |
 | `tests/unit/test_verifiers.py` | Verifier workers: source-key normalization, verdict-shape checks, citation consistency |
 | `tests/unit/test_ingestion_framework.py` | Staged ingestion workers (load/chunk/embed/upsert/activate), substitution seam, end-to-end composition with fakes |
+| `tests/unit/test_overlay_spike.py` | Reference spike end to end: sources → scheduler → dispatcher routing → pipeline → ingestion → evaluation |
 | `tests/unit/test_sources.py` | SourceSpec validation (secret-free URLs, cron, duplicates), loader, scheduler registration/materialisation |
+| `examples/overlay-spike/` | Disposable reference overlay spike (fixture sources, parser+rules workers, pipeline, composition root) — contract proof, not a product |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
 | `conformance.py` | Shipped worker conformance kit (`assert_*` helpers + dummy specs) — canonical home, re-exported by `tests/conformance/` for in-repo consumers |
 | `tests/conformance/` | Re-export shim over `agentic_rag_platform.conformance` keeping the in-repo import path |
