@@ -40,7 +40,8 @@ jobs:
           ruff format --check .
           python -m pytest
           bandit -c pyproject.toml -r src
-          pip-audit
+          # TEMPORARY: ignore the four unpatched orjson PYSECs (see security.yml)
+          pip-audit --ignore-vuln-id PYSEC-2026-4403 --ignore-vuln-id PYSEC-2026-4404 --ignore-vuln-id PYSEC-2026-4405 --ignore-vuln-id PYSEC-2026-4406
       - name: Validate container configuration
         env:
           PINECONE_API_KEY: validation-only-placeholder # pragma: allowlist secret
