@@ -1,6 +1,6 @@
 # Milestone 10 — First Overlay Application (Multi-Agent Phase D)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39; items #1–#2 merged in PRs #40/#41, #3 implemented on its branch)
+- Status: **Complete pending merge of item #4** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39; items #1–#3 merged in PRs #40/#41/#42, #4 implemented on its branch)
 - Baseline: `main` @ `8689e4b` (M9 merged; 312 unit tests green at M9 close)
 - Target: prove the bootstrap claim end to end — a real application built
   entirely as an **overlay** on the kernel contracts (workers, pipelines,
@@ -10,7 +10,7 @@
   proves the pattern before the real overlay build starts.
 - Process: **one PR per item**, suite + golden-path CI green at every merge.
 
-## Delivered (items #1–#2 merged, #3 implemented on its branch, #4 pending)
+## Delivered (items #1–#3 merged in PRs #40–#42; #4 implemented on its branch)
 
 | # | Item | Gain | Effort |
 |---|---|---|---|
@@ -92,6 +92,26 @@
   repo): regenerate its copy when items #1–#2 change the conformance
   import path or source-registry field names, so the form's Stage 2
   destinations G1/G11 never point at superseded contracts.
+- **Implemented (item #4 PR):** overview gains the overlay application
+  pattern section (external-repo wiring: `WorkerSpec` registration in
+  code, `PipelineSpec`/`compile_pipeline`, `Dispatcher.register_route`,
+  canonical `SourceSpec` fields `name`/`listing_urls`/`parser`/
+  `schedule`/`doc_types`/`enabled`, conformance import
+  `agentic_rag_platform.conformance`); the stale `tests/conformance/`
+  references in overview/README are corrected to the shipped package
+  module; repository-guide rows for `conformance.py` and
+  `examples/overlay-spike/` are placed in their canonical sections;
+  the claims register (pilot-hardening-plan) gains the approved
+  overlay addition verbatim-limited to the spike demonstration, with
+  multi-host scale, tool brokering and dynamic loading restated as
+  prohibited/non-claims, and the README scope surfaces promote the
+  same wording. The client-facing input-form pack itself is kept
+  outside this repo by design: this PR fixes the canonical field
+  names and import path in-repo (overview pattern section) so the
+  external pack's G1 (source fields) and G11 (conformance import)
+  destinations can be regenerated against them without pointing at
+  superseded contracts — regenerating that external artifact is
+  tracked outside this repository and is not claimed as done here.
 
 ## Non-targets (unchanged discipline)
 
@@ -113,7 +133,12 @@
 ## Exit criteria
 
 1. All four items merged separately; suite + golden-path CI green.
+   _(#1–#3 merged in PRs #40–#42, each 10/10 CI incl. golden path;
+   #4 on its branch.)_
 2. Reference spike runs in CI against the unmodified kernel contracts.
+   _(Done in #3: zero `src/` diff.)_
 3. Conformance helpers importable from the installed wheel.
+   _(Done in #1: wheel + clean-venv verified.)_
 4. Freeze lifts for the overlay application build (external repo) and
    Milestone 11 (Phase E UI template) planning.
+   _(Lifts on #4 merge; docs/claims close-out done in #4.)_

@@ -22,6 +22,7 @@ src/agentic_rag_platform/
   auth/                  Store, passwords, tokens, OIDC, rate limiting, CLI
   jobs/                  Durable job worker (lease/heartbeat execution)
   profiling/             Corpus fingerprinting and advisory profile selection
+  conformance.py         Shipped worker conformance kit (assert_* helpers + dummy specs)
   evaluation/            Offline retrieval-quality harness (Recall@k/MRR/nDCG)
   observability/         OpenTelemetry tracing + per-request LLM token accumulator
   storage/               App-DB job queue, request metrics, namespace prune
@@ -161,10 +162,12 @@ loading or YAML-defined behaviour.
   bounded retries for timeout/connection-class failures only
   (validation/evidence failures never retry), and a `worker.<name>`
   span carrying duration, outcome, attempts, and per-worker token
-  delta. A conformance kit (`tests/conformance/`, consumed by
-  `tests/unit/test_worker_conformance.py`) demonstrates registering
-  a new worker/pipeline in tests following only these contracts;
-  overlay applications import it instead of copying the helpers.
+  delta. A conformance kit ships inside the kernel package
+  (`agentic_rag_platform.conformance`, Milestone 10 #1; re-exported
+  by `tests/conformance/` for in-repo consumers) and demonstrates
+  registering a new worker/pipeline following only these contracts;
+  overlay applications import it from the installed wheel instead
+  of copying the helpers.
 
 ## Master dispatcher (Milestone 8)
 
@@ -193,6 +196,51 @@ due cron schedules idempotently with skip-missed policy; admin via
 warnings plus an optional metadata-only webhook that can never block
 execution). Routing remains deterministic software — by task and
 stake only, never LLM-chosen.
+
+## Overlay application pattern (Milestone 10)
+
+An overlay application lives in its own repository and imports this
+kernel as a package — the kernel is never forked per application.
+Overlay applications compose kernel workers/pipelines without kernel
+edits, demonstrated by the reference spike (`examples/overlay-spike/`).
+
+An external overlay repo wires up as follows, all in code (no dynamic
+or YAML-loaded behaviour, no LLM-chosen routing, no plugin loading):
+
+1. **Workers** — define handlers with Pydantic input/output DTOs and
+   register them as versioned `WorkerSpec`s in a `WorkerRegistry`
+   (`domain/workers.py`). Governance (timeout, transient-only retries,
+   budget class, tenant context, span/token attribution) comes from
+   `run_worker`; conformance is checked with the shipped kit:
+   `from agentic_rag_platform.conformance import assert_worker_contract, ...`
+   (the `assert_*` set is a versioned compatibility surface).
+2. **Pipelines** — compose workers in a `PipelineSpec` and compile
+   with `compile_pipeline` (`retrieval/pipeline.py`); conditional
+   routes are named code predicates resolved at compile time.
+3. **Routing** — register stake routes on the dispatcher
+   (`Dispatcher.register_route(task_type, stake_preset, pipeline,
+   version)` in `jobs/dispatcher.py`); resolution stays a pure
+   function of task + stake, and unknown presets fail closed.
+4. **Sources** — declare listing sources in the overlay's own sources
+   YAML and load them with `load_sources` (`ingestion/sources.py`).
+   Canonical `SourceSpec` fields: `name`, `listing_urls`,
+   `parser`, `schedule`, `doc_types`, `enabled` (listing URLs are
+   secret-free http(s); the `parser` value names an overlay worker).
+   `register_source_schedules` turns enabled specs into idempotent
+   scheduler entries that materialise `ingest_source` jobs per fire.
+5. **Ingestion/evaluation** — reuse the kernel staged ingestion
+   workers (`ingestion/framework.py`) and the offline evaluation
+   harness unchanged; site-specific fetching/parsing stays in
+   overlay workers.
+
+The spike exercises exactly this path end to end in CI
+(`tests/unit/test_overlay_spike.py`: sources → scheduler →
+dispatcher → compiled parser/rules pipeline → kernel ingestion →
+evaluation) with zero kernel diff for app behaviour. If a future
+overlay needs a kernel capability it does not have, that capability
+lands generically in the kernel as its own change — never as an
+app-shaped fork. Explicit non-claims remain: multi-host scale-out,
+tool brokering/credential brokering, and dynamic loading.
 
 ## Supported topologies
 

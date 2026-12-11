@@ -140,13 +140,11 @@
 
 ## Follow-ups (tracked, non-blocking)
 
-- **Conformance packaging decision (due at Phase D start, before the
-  first overlay worker lands):** `tests/conformance/` is not shipped
-  in the wheel (`packages.find where = ["src"]` verified), so an
-  overlay repo importing the kernel package still cannot import the
-  kit. Decide: ship `agentic_rag_platform/conformance.py` inside the
-  package vs overlay repos copying `tests/conformance/`. In-repo
-  promotion (this milestone #5) is done as planned either way.
+- **Conformance packaging decision — RESOLVED in Milestone 10 #1
+  (PR #40):** ship in-package. `agentic_rag_platform/conformance.py`
+  is the canonical home shipped in the wheel (verified by wheel
+  build + clean-venv import); `tests/conformance/` is a re-export
+  shim. The `assert_*` set is a versioned compatibility surface.
 - **Ingestion `asyncio.run` boundary:** `ingest()` is a sync CLI entry
   point; any future async ingest endpoint must call it via a
   threadpool (comment added at the call site in #5 review fix).
