@@ -9,8 +9,11 @@ code registered by developers — never dynamically loaded behaviour.
 """
 
 import asyncio
+import contextvars
 import inspect
 import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
@@ -186,6 +189,93 @@ def _retry_delay(attempt: int) -> float:
     return min(_RETRY_BASE_SECONDS * (2 ** (attempt - 1)), 2.0)
 
 
+class BudgetExceededError(RuntimeError):
+    """Per-job budget/deadline exhausted before a worker could run."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass
+class JobBudgetContext:
+    """Mutable per-job budget shared across workers in one execution.
+
+    `None` limits mean unlimited (0 = unlimited at resolution time, see
+    `resolve_job_budget`). Token/LLM-call limits gate LLM/HYBRID
+    workers only; the deadline gates every worker. Usage accumulates
+    as workers complete (recorded by `run_worker` from accumulator
+    deltas), so mid-pipeline checks see prior workers' spend.
+    """
+
+    deadline: Optional[datetime] = None
+    token_budget: Optional[int] = None
+    max_llm_calls: Optional[int] = None
+    tokens_used: int = field(default=0)
+    llm_calls_used: int = field(default=0)
+
+    def check_before(self, spec: WorkerSpec, *, now: Optional[datetime] = None) -> None:
+        current = now or datetime.now(timezone.utc)
+        deadline = self.deadline
+        if deadline is not None and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        if deadline is not None and current > deadline:
+            raise BudgetExceededError(f"deadline exceeded for worker {spec.name}")
+        if spec.kind in (WorkerKind.LLM, WorkerKind.HYBRID):
+            if self.max_llm_calls is not None and self.llm_calls_used >= self.max_llm_calls:
+                raise BudgetExceededError(
+                    f"max_llm_calls exceeded for worker {spec.name} "
+                    f"({self.llm_calls_used} >= {self.max_llm_calls})"
+                )
+            if self.token_budget is not None and self.tokens_used >= self.token_budget:
+                raise BudgetExceededError(
+                    f"token budget exceeded for worker {spec.name} "
+                    f"({self.tokens_used} >= {self.token_budget})"
+                )
+
+    def record_usage(self, tokens_in: int, tokens_out: int, llm_calls: int) -> None:
+        self.tokens_used += tokens_in + tokens_out
+        self.llm_calls_used += llm_calls
+
+
+def resolve_job_budget(
+    *,
+    created_at: Optional[datetime],
+    deadline_seconds: int = 0,
+    token_budget: int = 0,
+    max_llm_calls: int = 0,
+) -> JobBudgetContext:
+    """Build a budget from created_at + seconds and per-job limits.
+
+    Zero means unlimited (demo-compatible, no behaviour change).
+    """
+    deadline = None
+    if created_at is not None and deadline_seconds and deadline_seconds > 0:
+        deadline = created_at + timedelta(seconds=deadline_seconds)
+    return JobBudgetContext(
+        deadline=deadline,
+        token_budget=token_budget or None,
+        max_llm_calls=max_llm_calls or None,
+    )
+
+
+_current_budget_var: contextvars.ContextVar[Optional[JobBudgetContext]] = contextvars.ContextVar(
+    "current_job_budget", default=None
+)
+
+
+def get_current_budget() -> Optional[JobBudgetContext]:
+    return _current_budget_var.get()
+
+
+def set_current_budget(budget: Optional[JobBudgetContext]) -> contextvars.Token:
+    return _current_budget_var.set(budget)
+
+
+def reset_current_budget(token: contextvars.Token) -> None:
+    _current_budget_var.reset(token)
+
+
 async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
     """Execute one worker under governance: timeout, bounded transient
     retries, and a `worker.<name>` span with duration/outcome/attempts
@@ -207,6 +297,7 @@ async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
     from ..observability.tracing import get_llm_usage, set_attributes, trace_span
 
     before = get_llm_usage()
+    budget = get_current_budget()
     started = time.perf_counter()
     attempts = 0
     outcome = "success"
@@ -223,6 +314,8 @@ async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
             while True:
                 attempts += 1
                 try:
+                    if budget is not None:
+                        budget.check_before(spec)
                     if inspect.iscoroutinefunction(spec.handler):
                         result = await asyncio.wait_for(
                             spec.handler(payload), timeout=spec.timeout_s
@@ -248,13 +341,22 @@ async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
                     raise
         finally:
             after = get_llm_usage()
+            tokens_in_delta = after["input_tokens"] - before["input_tokens"]
+            tokens_out_delta = after["output_tokens"] - before["output_tokens"]
+            llm_calls_delta = after.get("llm_calls", 0) - before.get("llm_calls", 0)
+            if budget is not None:
+                budget.record_usage(tokens_in_delta, tokens_out_delta, llm_calls_delta)
             attributes: Dict[str, Any] = {
                 "worker.duration_ms": round((time.perf_counter() - started) * 1000, 3),
                 "worker.outcome": outcome,
                 "worker.attempts": attempts,
-                "worker.tokens_in": after["input_tokens"] - before["input_tokens"],
-                "worker.tokens_out": after["output_tokens"] - before["output_tokens"],
+                "worker.tokens_in": tokens_in_delta,
+                "worker.tokens_out": tokens_out_delta,
+                "worker.llm_calls": llm_calls_delta,
             }
+            if budget is not None:
+                attributes["worker.budget_tokens_used"] = budget.tokens_used
+                attributes["worker.budget_llm_calls_used"] = budget.llm_calls_used
             if error_type:
                 attributes["worker.error_type"] = error_type
             set_attributes(span, attributes)

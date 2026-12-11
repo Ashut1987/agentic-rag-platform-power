@@ -1,6 +1,6 @@
 # Milestone 8 — Master Dispatcher (Multi-Agent Phase B)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; item #1 merged in PR #28, #2 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#2 merged in PRs #28/#29, #3 implemented on its branch)
 - Baseline: `main` @ `990e2fd` (M7 merged; 234 unit tests green; ~8.6/10)
 - Target: the job worker becomes a **master dispatcher** — it routes work by
   task + tenant stake, enforces per-job budgets/deadlines, dead-letters
@@ -79,6 +79,20 @@
 - Acceptance: budget-exhaustion tests at submit, worker-execution, and
   mid-pipeline points; telemetry/event reason recorded (feeds #4), no
   change when budgets are unset (0 = unlimited, demo-compatible).
+- **Implemented (item #3 PR):** `JobBudgetContext` in
+  `domain/workers.py` (deadline from `created_at + deadline_seconds`,
+  reported-token budget, `max_llm_calls`; all zero/unset = unlimited).
+  `llm_calls` joins the tracing accumulator (counted per recorded LLM
+  response, usage or not). `run_worker` checks the contextvar-propagated
+  budget before LLM/HYBRID workers and records per-worker usage deltas
+  into it, so mid-pipeline exhaustion stops later workers;
+  `execute_worker`/registry map exhaustion to 429. Worker resolves
+  budgets at claim: stake preset defaults (regulated: 900s / 200k
+  tokens / 100 calls; private-pilot unlimited) override deployment
+  settings (`JOB_DEADLINE_SECONDS`/`JOB_TOKEN_BUDGET`/`JOB_MAX_LLM_CALLS`,
+  full plumbing incl. compose parity test); expired-before-start jobs
+  fail terminally with a deadline reason. Reasons ride the existing
+  job error/telemetry (event recording arrives with #4).
 
 ### #4 Dead-letter + job_events audit
 - New terminal status `dead_lettered` after `max_attempts` exhausted

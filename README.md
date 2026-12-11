@@ -324,10 +324,12 @@ Shipped in this repository today:
   (the repeat-query telemetry to measure them ships today).
 - **Soft token budgets only:** `TENANT_DAILY_TOKEN_CAP` enforces a
   per-tenant daily cap on *reported* tokens (checked at submit and at
-  worker execution, UTC day). Where an endpoint reports no usage, the
-  cap cannot see that spend — unmeasured rows are surfaced in telemetry
-  but never blocked on, so the cap is a budget guardrail, not a hard
-  pre-spend guarantee.
+  worker execution, UTC day), plus optional per-job budgets
+  (`JOB_DEADLINE_SECONDS`/`JOB_TOKEN_BUDGET`/`JOB_MAX_LLM_CALLS`,
+  stake presets may override per tenant). Where an endpoint reports
+  no usage, budgets cannot see that spend — unmeasured rows are
+  surfaced in telemetry but never blocked on, so budgets are
+  guardrails, not hard pre-spend guarantees.
 - **Catalog constraints:** embedding/reranker choices come from a
   pinned allowlist; the `bge-reranker-v2-m3` sentence-transformers
   reranker is a local-only path absent from the slim Docker image.

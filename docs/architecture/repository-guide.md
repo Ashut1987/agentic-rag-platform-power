@@ -104,6 +104,7 @@ autonomous agent.
 | `tests/unit/test_worker_conformance.py` | Copyable worker conformance kit (contract, schema round-trip, timeout, retry policy, budget class, tenant context) on dummy workers |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
 | `tests/unit/test_dispatcher.py` | Stake routing resolution, fail-closed unknown presets, worker claim-time routing to dummy pipelines |
+| `tests/unit/test_job_budgets.py` | Per-job budget resolution/checks, mid-pipeline exhaustion, worker deadline failures, preset defaults |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |

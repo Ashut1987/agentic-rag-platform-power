@@ -18,7 +18,7 @@ from ..domain.tasks import (
     TaskRequest,
     TaskResponse,
 )
-from ..domain.workers import WorkerRef
+from ..domain.workers import BudgetExceededError, WorkerRef
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..retrieval.graph import bind_critic_llm, try_parse_critic_verdict
 from .workers import (
@@ -140,6 +140,8 @@ class TaskWorkflowRegistry:
                     },
                 )
                 return response
+        except BudgetExceededError as error:
+            raise TaskExecutionError(str(error), 429) from error
         except TimeoutError as error:
             # Worker/graph timeouts exhausted under governance surface
             # with the same 504 semantics as request timeouts (M7 #4).

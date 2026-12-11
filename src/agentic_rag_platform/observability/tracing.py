@@ -88,19 +88,22 @@ _llm_usage_var: contextvars.ContextVar[Optional[Dict[str, int]]] = contextvars.C
 
 
 def reset_llm_usage() -> contextvars.Token:
-    return _llm_usage_var.set({"input_tokens": 0, "output_tokens": 0})
+    return _llm_usage_var.set({"input_tokens": 0, "output_tokens": 0, "llm_calls": 0})
 
 
 def get_llm_usage() -> Dict[str, int]:
     current = _llm_usage_var.get()
-    return dict(current) if current is not None else {"input_tokens": 0, "output_tokens": 0}
+    if current is None:
+        return {"input_tokens": 0, "output_tokens": 0, "llm_calls": 0}
+    return {**{"input_tokens": 0, "output_tokens": 0, "llm_calls": 0}, **current}
 
 
-def _accumulate_usage(input_tokens: int, output_tokens: int) -> None:
+def _accumulate_usage(input_tokens: int, output_tokens: int, llm_calls: int = 0) -> None:
     current = _llm_usage_var.get()
     if current is not None:
-        current["input_tokens"] += input_tokens
-        current["output_tokens"] += output_tokens
+        current["input_tokens"] = current.get("input_tokens", 0) + input_tokens
+        current["output_tokens"] = current.get("output_tokens", 0) + output_tokens
+        current["llm_calls"] = current.get("llm_calls", 0) + llm_calls
 
 
 def _payloads_enabled() -> bool:
@@ -128,7 +131,10 @@ def record_llm_usage(
             span.set_attribute("llm.output_tokens", int(output_tokens))
         if usage.get("total_tokens") is not None:
             span.set_attribute("llm.total_tokens", int(usage["total_tokens"]))
-        _accumulate_usage(int(input_tokens or 0), int(output_tokens or 0))
+        _accumulate_usage(int(input_tokens or 0), int(output_tokens or 0), llm_calls=1)
+    else:
+        # No usage metadata from the endpoint: the call still happened.
+        _accumulate_usage(0, 0, llm_calls=1)
     metadata = getattr(response, "response_metadata", None) or {}
     if isinstance(metadata, Mapping):
         model = metadata.get("model_name") or metadata.get("model")
