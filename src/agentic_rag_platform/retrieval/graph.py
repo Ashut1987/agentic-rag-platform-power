@@ -10,6 +10,7 @@ from langchain_core.prompts import PromptTemplate
 
 from ..auth.store import AppDbStore
 from ..config import ConfigurationError, PlatformSettings, load_settings
+from ..domain.workers import run_worker
 from ..observability.tracing import record_llm_usage, set_attributes, trace_span
 from ..providers.embeddings import build_embedding_provider
 from ..providers.llm import build_openai_compatible_model
@@ -28,6 +29,7 @@ from .pipeline import (
     default_retrieval_pipeline,
     make_state_node,
 )
+from .query_planner import IntentPlanInput, RewriteFallbackInput
 from .service import RetrievalService, RetrievedChunk
 
 load_dotenv()
@@ -226,7 +228,9 @@ class ProductionAgentGraph:
         )
 
     async def intent_routing_node(self, state: GraphState) -> Dict[str, Any]:
-        return {"sub_queries": [state["query"]], "loop_count": 0}
+        spec = self._worker_registry().resolve("intent_plan", "1.0.0")
+        planned = await run_worker(spec, IntentPlanInput(query=state["query"]))
+        return {"sub_queries": planned.sub_queries, "loop_count": planned.loop_count}
 
     def _retrieval_service(self) -> RetrievalService:
         service = getattr(self, "retrieval_service", None)
@@ -416,12 +420,17 @@ class ProductionAgentGraph:
                 }
             )
             record_llm_usage(span, response, prompt_text=prompt_text, operation="rewrite")
-        rewritten_query = str(response.content).strip()
-        if not rewritten_query or rewritten_query.casefold() == state["query"].casefold():
-            evidence_gap = " ".join(verdict.get("unsupported_claims", []))
-            if not evidence_gap:
-                evidence_gap = context[:200].strip() or "supporting evidence and details"
-            rewritten_query = f"{state['query']} {evidence_gap[:200]}".strip()
+        spec = self._worker_registry().resolve("rewrite_fallback", "1.0.0")
+        planned = await run_worker(
+            spec,
+            RewriteFallbackInput(
+                query=state["query"],
+                rewritten=str(response.content),
+                unsupported_claims=list(verdict.get("unsupported_claims", [])),
+                context=context,
+            ),
+        )
+        rewritten_query = planned.rewritten_query
         return {
             "sub_queries": [rewritten_query],
             "loop_count": state.get("loop_count", 0) + 1,

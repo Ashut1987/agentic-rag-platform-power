@@ -1,6 +1,6 @@
 # Milestone 9 — Kernel Worker Library (Multi-Agent Phase C)
 
-- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34)
+- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; item #1 merged in PR #35, #2 implemented on its branch)
 - Baseline: `main` @ `217b100` (M8 merged; 282 unit tests green)
 - Target: the reusable, deterministic **kernel worker library** —
   intake guard, query planner, verifier utilities, and a staged
@@ -47,13 +47,22 @@
   evidence-gap fallback (empty/same rewrite -> gap-augmented query),
   as named script workers the graph nodes compose. No behaviour
   change; existing routing/rewrite tests are the net.
+- **Implemented (item #2 PR):** `retrieval/query_planner.py` —
+  `plan_intent_query` and `fallback_rewrite_query` (logic moved
+  verbatim incl. 200-char gap truncation and default phrase),
+  registered as `intent_plan` / `rewrite_fallback` script workers
+  (not tenant-scoped: pure functions). `intent_routing_node` and
+  `rewrite_node` compose them via the graph worker registry.
+  Pure-function matrix + node-integration tests in
+  `tests/unit/test_query_planner.py`.
 
 ### #3 Deterministic verifier workers
 - Script workers for checks that are currently implicit or scattered:
-  citation/source consistency (every cited source present in the
-  retrieved set), verdict-shape verification (already the critic
-  parser), and source-key normalization (already a worker-internal
-  utility — promoted to its own registered worker if exercised).
+  citation/source consistency (every cited source ∈ retrieved set),
+  verdict-shape checks (the critic verdict parser promoted to its
+  own registered worker), and source-key normalization promoted to
+  its own registered worker (`normalize_source_keys`, exercised by
+  comparison generation which already depends on it).
   Wired as advisory/verifying steps in existing handlers; gating
   behaviour changes only where a check already gates today.
 

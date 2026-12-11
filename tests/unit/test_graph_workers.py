@@ -91,7 +91,21 @@ class GraphWorkerSubstitutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(generator.budget_class, BudgetClass.LLM_CALLS)
         self.assertEqual(generator.timeout_s, 42.0)
         self.assertEqual(registry.resolve("critic").timeout_s, 7.0)
-        self.assertTrue(all(spec.tenant_scoped for spec in registry.specs()))
+        node_names = {
+            "intent_routing",
+            "retrieval",
+            "rerank",
+            "generator",
+            "critic",
+            "rewrite",
+            "reject",
+        }
+        self.assertTrue(
+            all(spec.tenant_scoped for spec in registry.specs() if spec.name in node_names)
+        )
+        # Query-planner utilities are pure/deterministic: not tenant-scoped.
+        self.assertFalse(registry.resolve("intent_plan").tenant_scoped)
+        self.assertFalse(registry.resolve("rewrite_fallback").tenant_scoped)
 
 
 class WorkflowWorkerSubstitutionTests(unittest.IsolatedAsyncioTestCase):

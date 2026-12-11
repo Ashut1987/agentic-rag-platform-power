@@ -15,6 +15,14 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict
 
 from ..domain.workers import BudgetClass, WorkerKind, WorkerRegistry, WorkerSpec
+from .query_planner import (
+    IntentPlanInput,
+    IntentPlanOutput,
+    RewriteFallbackInput,
+    RewriteFallbackOutput,
+    intent_plan_handler,
+    rewrite_fallback_handler,
+)
 
 
 class GraphWorkerInput(BaseModel):
@@ -150,4 +158,26 @@ def register_graph_workers(graph: Any, registry: Optional[WorkerRegistry] = None
     ]
     for spec in specs:
         registry.register(spec)
+    # Query-planner utilities (Milestone 9 #2): deterministic script
+    # workers the graph nodes compose; no tenant data involved.
+    registry.register(
+        WorkerSpec(
+            name="intent_plan",
+            version="1.0.0",
+            kind=WorkerKind.SCRIPT,
+            input_schema=IntentPlanInput,
+            output_schema=IntentPlanOutput,
+            handler=intent_plan_handler,
+        )
+    )
+    registry.register(
+        WorkerSpec(
+            name="rewrite_fallback",
+            version="1.0.0",
+            kind=WorkerKind.SCRIPT,
+            input_schema=RewriteFallbackInput,
+            output_schema=RewriteFallbackOutput,
+            handler=rewrite_fallback_handler,
+        )
+    )
     return registry

@@ -51,6 +51,7 @@ on the repository root being on `sys.path`.
 | `retrieval/graph.py` | LangGraph generation/critic workflow; schema-bound critic with bounded fallback; nodes resolved via the graph worker registry |
 | `retrieval/graph_workers.py` | Graph-node WorkerSpecs wrapping ProductionAgentGraph node methods (DTO adapters) |
 | `retrieval/pipeline.py` | PipelineSpec/registry and the LangGraph compiler; compiled default pipelines + named route predicates |
+| `retrieval/query_planner.py` | Deterministic query-planning utilities (intent sub-query formation, rewrite evidence-gap fallback) |
 | `retrieval/embeddings.py` | Lazy embedding wrapper used by the graph |
 | `ingestion/service.py` | TXT/PDF/DOCX loading, chunking, embedding, staged upsert, namespace activation |
 | `ingestion/chunkers.py` | Token-aware recursive chunker implementations |
@@ -102,6 +103,7 @@ autonomous agent.
 | `tests/unit/test_workers.py` | WorkerSpec contract validation, registry semantics, WorkflowStep worker-ref backward compatibility |
 | `tests/unit/test_graph_workers.py` | Graph/workflow worker registration, substitution seams, tenant propagation through workers |
 | `tests/unit/test_pipeline.py` | PipelineSpec validation, compile-time failures, compiled routing equivalence (valid/retry/reject, retrieval-only) |
+| `tests/unit/test_query_planner.py` | Query-planner pure functions, planner worker registration, graph-node composition (intent/rewrite fallback) |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
 | `tests/unit/test_worker_conformance.py` | Copyable worker conformance kit (contract, schema round-trip, timeout, retry policy, budget class, tenant context) on dummy workers |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
