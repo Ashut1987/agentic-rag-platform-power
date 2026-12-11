@@ -65,10 +65,9 @@ Tracked, deliberately not in this PR:
   helpers from `tests/unit/test_worker_conformance.py` into an
   importable `tests/conformance/` module before/as the first overlay
   application (Phase D) adds its first worker - see the follow-ups in
-  `milestone-7-plan.md`. (In-repo promotion done in M9 #5; the
-  packaging decision — ship `agentic_rag_platform/conformance.py` in
-  the wheel vs overlay repos copying `tests/conformance/` — is
-  tracked in `milestone-9-plan.md` follow-ups, due at Phase D start.)
+  `milestone-7-plan.md`. (In-repo promotion done in M9 #5; packaging
+  decision resolved in M10 #1/PR #40 — shipped in-package as
+  `agentic_rag_platform/conformance.py`; see `milestone-10-plan.md`.)
 - **God-module split** — `deployment.py` (~760 lines) and
   `onboarding.py` (~520) to be split by cohesion (core / smoke / CI)
   when next touched substantively; the shared-core seams (env,

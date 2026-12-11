@@ -60,7 +60,8 @@ itself is never forked per application.
 | Selectable auth (local Argon2id/JWT, OIDC, scoped API keys, hybrid), closed RBAC roles, tenant isolation + pgvector RLS | Shipped |
 | Stake presets (`private-pilot`, `regulated-enterprise`) resolving deployment posture; fail-closed accelerator profile | Shipped |
 | Golden-path deployment: one-command onboarding with human approval gate, redacted evidence pack, CI golden-path with fake-model fixture | Shipped |
-| Kernel worker library (intake guard, query planner utilities, deterministic verifiers, staged ingestion framework) + importable conformance kit | Shipped (Milestone 9) |
+| Kernel worker library (intake guard, query planner utilities, deterministic verifiers, staged ingestion framework) + conformance kit shipped in the kernel package | Shipped (Milestones 9–10) |
+| Overlay application pattern: external apps compose kernel workers/pipelines/sources without kernel edits (reference spike in CI) | Shipped (Milestone 10) |
 | Multi-host scale-out, response caching, LLM model routing, connectors/OCR | Roadmap — labelled as such throughout the docs, never claimed as shipped |
 
 ## Governance, tracing and cost
@@ -376,7 +377,11 @@ Shipped in this repository today:
   per-worker timeout/retry governance and span/token attribution. The
   kernel worker library (intake guard, query planner, deterministic
   verifiers, staged ingestion framework) ships as the same contracts,
-  with an importable conformance kit in `tests/conformance/`.
+  with a conformance kit shipped in the kernel package
+  (`agentic_rag_platform.conformance`). Overlay applications compose
+  kernel workers/pipelines without kernel edits, demonstrated by the
+  reference spike (`examples/overlay-spike/`, run end to end in CI);
+  the real overlay application lives in its own repository.
   Critics bind a JSON-schema response format with one bounded plain
   retry; malformed-after-retry returns `critic_passed=null` with a
   visible warning instead of a false rejection.

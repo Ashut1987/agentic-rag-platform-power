@@ -150,7 +150,12 @@ with pinned revisions; profiler → advisory delta → offline evaluation; durab
 async jobs (leases, retries, idempotency, cancellation, payload purge);
 selectable auth (disabled-dev/local Argon2id+JWT/OIDC/API keys/hybrid);
 tenant-scoped telemetry; opt-in OpenTelemetry with token-usage spans; ONNX
-embedding/reranker paths; split API/UI images.
+embedding/reranker paths; split API/UI images; versioned workers/pipelines
+with per-worker governance and a conformance kit shipped in the kernel
+package; master dispatcher routing by task + tenant stake with per-job
+budgets, dead-lettering, `job_events` audit, cron scheduling and health
+alerts; overlay applications compose kernel workers/pipelines without
+kernel edits, demonstrated by the reference spike (Milestone 10).
 
 **Qualified — deployment-dependent:** "scales via decoupled API/worker/inference"
 (single-host accelerator profile today; multi-host is roadmap topology);
@@ -159,7 +164,10 @@ guarantee); "data residency" (namespace isolation shipped; region is ops choice)
 
 **Prohibited until measured/shipped:** percentage token/latency savings;
 semantic response caching (ADR 0002); LLM routing by task/tenant; per-tenant
-currency budgets; "production-ready", user-count proofs, certifications.
+currency budgets; "production-ready", user-count proofs, certifications;
+multi-host scale-out; tool/credential brokering; dynamic or YAML-defined
+worker loading (workers/pipelines/sources are registered in code only —
+Milestone 10 non-claims, unchanged).
 
 ## Sequencing & Gates
 

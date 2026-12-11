@@ -80,6 +80,7 @@ on the repository root being on `sys.path`.
 | `deployment.py` | Shared deployment core: env forcing/validation, Compose orchestration, seeding, smoke client, CI golden path (used by ps1/sh wrappers, onboard CLI, CI) |
 | `onboarding.py` | `agentic-rag-onboard` CLI: staged onboarding with approval gate, resumable ledger, redacted evidence pack |
 | `stake_profile.py` | StakeProfile contract, built-in presets, env generation, settings resolver |
+| `conformance.py` | Shipped worker conformance kit (`assert_*` helpers + dummy specs, versioned compatibility surface) — overlay repos import it from the installed wheel |
 
 The workflow registry is intentionally bounded in code. Adding a task
 means defining its typed contract, implementing and registering its
@@ -110,10 +111,8 @@ autonomous agent.
 | `tests/unit/test_ingestion_framework.py` | Staged ingestion workers (load/chunk/embed/upsert/activate), substitution seam, end-to-end composition with fakes |
 | `tests/unit/test_overlay_spike.py` | Reference spike end to end: sources → scheduler → dispatcher routing → pipeline → ingestion → evaluation |
 | `tests/unit/test_sources.py` | SourceSpec validation (secret-free URLs, cron, duplicates), loader, scheduler registration/materialisation |
-| `examples/overlay-spike/` | Disposable reference overlay spike (fixture sources, parser+rules workers, pipeline, composition root) — contract proof, not a product |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
-| `conformance.py` | Shipped worker conformance kit (`assert_*` helpers + dummy specs) — canonical home, re-exported by `tests/conformance/` for in-repo consumers |
-| `tests/conformance/` | Re-export shim over `agentic_rag_platform.conformance` keeping the in-repo import path |
+| `tests/conformance/` | Re-export shim over `agentic_rag_platform.conformance` keeping the in-repo import path (canonical home is the shipped package module) |
 | `tests/unit/test_worker_conformance.py` | Conformance-kit consumer tests on dummy workers + external-style worker/pipeline proof |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
 | `tests/unit/test_dispatcher.py` | Stake routing resolution, fail-closed unknown presets, worker claim-time routing to dummy pipelines |
@@ -149,7 +148,8 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `scripts/load_test.py` | Local load-check helper |
 | `scripts/fake_model_server.py` | Deterministic fake OpenAI-compatible model fixture for CI/smoke (no host llama-server) |
 | `scripts/start-accelerator.sh`, `scripts/smoke-accelerator.sh` | Bash wrappers over the shared Python deployment core |
-| `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, topologies |
+| `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, worker/pipeline/dispatcher model, overlay application pattern, topologies |
+| `examples/overlay-spike/` | Disposable reference overlay spike (fixture sources, parser+rules workers, pipeline, composition root) — contract proof, not a product |
 | `docs/architecture/repository-guide.md` | This file and codebase map |
 | `docs/architecture/chunking-embedding-retrieval-strategy.md` | Chunking/embedding/retrieval strategy decisions |
 | `docs/architecture/pilot-hardening-plan.md` | Milestone 5 gates G1–G4, claims register, pilot metrics |
