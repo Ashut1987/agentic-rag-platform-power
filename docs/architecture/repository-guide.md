@@ -100,6 +100,7 @@ autonomous agent.
 | `tests/unit/test_graph_workers.py` | Graph/workflow worker registration, substitution seams, tenant propagation through workers |
 | `tests/unit/test_pipeline.py` | PipelineSpec validation, compile-time failures, compiled routing equivalence (valid/retry/reject, retrieval-only) |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
+| `tests/unit/test_worker_conformance.py` | Copyable worker conformance kit (contract, schema round-trip, timeout, retry policy, budget class, tenant context) on dummy workers |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
