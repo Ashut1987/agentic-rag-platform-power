@@ -12,6 +12,7 @@ execution and before recording success). Run as a separate process:
 import argparse
 import asyncio
 import logging
+import sys
 import time
 import uuid
 from contextlib import suppress
@@ -49,6 +50,7 @@ from ..storage.request_metrics import (
     initialize_metrics_store,
     record_request,
 )
+from ..storage.schedules import ScheduleStore
 from .dispatcher import TASK_DEFAULT_PIPELINES, Dispatcher, DispatcherError, RouteDecision
 
 load_dotenv()
@@ -132,6 +134,7 @@ class JobWorker:
         telemetry_path: Any = None,
         token_cap: int = 0,
         app_db_path: Any = None,
+        schedule_store: Optional[ScheduleStore] = None,
         job_deadline_seconds: int = 0,
         job_token_budget: int = 0,
         job_max_llm_calls: int = 0,
@@ -152,6 +155,7 @@ class JobWorker:
         self.telemetry_path = telemetry_path
         self.token_cap = token_cap
         self.app_db_path = app_db_path
+        self.schedule_store = schedule_store
         self.job_deadline_seconds = job_deadline_seconds
         self.job_token_budget = job_token_budget
         self.job_max_llm_calls = job_max_llm_calls
@@ -248,6 +252,17 @@ class JobWorker:
             if purged:
                 logger.info("Purged payload/result from %d terminal jobs.", purged)
         await asyncio.to_thread(self.store.reap_expired_leases)
+        if self.schedule_store is not None:
+            try:
+                materialised = await asyncio.to_thread(
+                    self.schedule_store.materialise_due,
+                    datetime.now(timezone.utc),
+                    self.store,
+                )
+                if materialised:
+                    logger.info("Materialised %d scheduled job(s).", len(materialised))
+            except Exception as error:  # noqa: BLE001 - poller must not stop claiming
+                logger.warning("Schedule materialisation failed (%s).", type(error).__name__)
         job = await asyncio.to_thread(self.store.claim_one, self.worker_id, self.lease_seconds)
         if job is None:
             return False
@@ -385,16 +400,96 @@ class JobWorker:
                 await asyncio.sleep(self.poll_interval_seconds)
 
 
+def _schedules_cli(args: argparse.Namespace, settings: Any) -> None:
+    """`agentic-rag-worker schedules list|add|remove` (Milestone 8 #5).
+
+    Admin surface is CLI-only in M8 (no new HTTP). Payload templates
+    are operator-supplied JSON and must be secret-free by construction.
+    """
+    import json as _json
+
+    store = ScheduleStore(settings.app_db_file)
+    store.init_db()
+    if args.schedules_action == "list":
+        for record in store.list_schedules():
+            print(
+                f"{record.name} tenant={record.tenant_slug or '-'} cron={record.cron_expr!r} "
+                f"task={record.task_type} enabled={record.enabled} "
+                f"next={record.next_run_at} last_job={record.last_job_id or '-'}"
+            )
+        return
+    if args.schedules_action == "remove":
+        record = store.get_schedule(args.schedule_name)
+        if record is None:
+            print(f"schedule {args.schedule_name!r} not found", file=sys.stderr)
+            sys.exit(2)
+        store.remove_schedule(record.id)
+        print(f"removed schedule {record.name}")
+        return
+    # add
+    try:
+        payload = _json.loads(args.payload_json or "{}")
+    except _json.JSONDecodeError as error:
+        print(f"--payload-json is not valid JSON: {error}", file=sys.stderr)
+        sys.exit(2)
+    if not isinstance(payload, dict):
+        print("--payload-json must be a JSON object", file=sys.stderr)
+        sys.exit(2)
+    tenant_id = tenant_slug = None
+    if args.tenant_slug:
+        tenant = AppDbStore(settings.app_db_file).get_tenant_by_slug(args.tenant_slug)
+        if tenant is None:
+            print(f"tenant {args.tenant_slug!r} not found", file=sys.stderr)
+            sys.exit(2)
+        tenant_id, tenant_slug = tenant.id, tenant.slug
+    scopes = (
+        [scope.strip() for scope in args.scopes.split(",") if scope.strip()]
+        if args.scopes
+        else None
+    )
+    try:
+        record = store.create_schedule(
+            name=args.schedule_name,
+            cron_expr=args.cron,
+            task_type=args.task_type,
+            payload=payload,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+            scopes=scopes,
+            enabled=not args.disabled,
+        )
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(2)
+    print(
+        f"created schedule {record.name} next_run={record.next_run_at} tenant={tenant_slug or '-'}"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the durable task job worker.")
     parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
     parser.add_argument("--poll-interval", type=float, default=1.0)
     parser.add_argument("--lease-seconds", type=float, default=300)
     parser.add_argument("--worker-id", default=None)
+    parser.add_argument("command", nargs="?", default=None, choices=[None, "schedules"])
+    parser.add_argument(
+        "schedules_action", nargs="?", default=None, choices=[None, "list", "add", "remove"]
+    )
+    parser.add_argument("--schedule-name", default=None)
+    parser.add_argument("--cron", default=None)
+    parser.add_argument("--task-type", default=None)
+    parser.add_argument("--payload-json", default=None)
+    parser.add_argument("--tenant-slug", default=None)
+    parser.add_argument("--scopes", default=None, help="Comma-separated job scopes")
+    parser.add_argument("--disabled", action="store_true")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = load_settings()
+    if args.command == "schedules":
+        _schedules_cli(args, settings)
+        return
     graph = ProductionAgentGraph(settings)
     initialize_metrics_store(settings.telemetry_db_file)
     registry = build_task_registry(graph, graph.build_graph(), graph.build_retrieval_graph())
@@ -403,6 +498,8 @@ def main() -> None:
     pipelines.register_pipeline(default_retrieval_pipeline())
     store = JobStore(settings.app_db_file)
     store.init_db()
+    schedule_store = ScheduleStore(settings.app_db_file)
+    schedule_store.init_db()
     worker = JobWorker(
         store,
         registry,
@@ -416,6 +513,7 @@ def main() -> None:
         job_token_budget=getattr(settings, "job_token_budget", 0),
         job_max_llm_calls=getattr(settings, "job_max_llm_calls", 0),
         app_db_path=settings.app_db_file,
+        schedule_store=schedule_store,
         dispatcher=Dispatcher(),
         route_executor=_build_route_executor(graph, pipelines, registry),
     )
