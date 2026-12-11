@@ -78,7 +78,11 @@ on the repository root being on `sys.path`.
 | `storage/request_metrics.py` | Tenant-scoped request/job telemetry and dashboard aggregates (incl. token totals) |
 | `storage/active_namespace.py` | Active-corpus manifest adapter (demo profile) |
 | `storage/prune.py` | Stale staging-namespace cleanup |
-| `deployment.py` | Shared deployment core: env forcing/validation, Compose orchestration, seeding, smoke client, CI golden path (used by ps1/sh wrappers, onboard CLI, CI) |
+| `deployment.py` | Shared deployment core facade (Milestone 11 #3a): re-exports the full surface below and keeps the `-m agentic_rag_platform.deployment` CLI (used by ps1/sh wrappers, onboard CLI, CI) |
+| `deployment_env.py` | Deployment env handling: env-file loading, secret merge, forced-topology env building, accelerator validation, model probe, `DeploymentError` |
+| `deployment_compose.py` | Compose provisioning: compose subprocess helpers, seeding/ingest, Postgres+RLS, stack startup, `start_accelerator` |
+| `deployment_smoke.py` | Accelerator smoke client (`run_smoke`) |
+| `deployment_ci.py` | CI golden path (`ci_golden_path`, fake-model fixture, ephemeral project/secrets) |
 | `onboarding.py` | `agentic-rag-onboard` CLI: staged onboarding with approval gate, resumable ledger, redacted evidence pack |
 | `stake_profile.py` | StakeProfile contract, built-in presets, env generation, settings resolver |
 | `conformance.py` | Shipped worker conformance kit (`assert_*` helpers + dummy specs, versioned compatibility surface) — overlay repos import it from the installed wheel |
@@ -124,6 +128,7 @@ autonomous agent.
 | `tests/unit/test_health_alerts.py` | Alert detectors (fake clocks), webhook emission/failure isolation, worker stall/spike/zero-output integration |
 | `tests/unit/test_intake_guard.py` | Intake guard validation (no-leak errors), worker claim-time deterministic failure, scheduler-template blocking |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
+| `tests/unit/test_deployment_facade.py` | Deployment facade identity (re-exported objects) + `-m deployment ci-golden-path` CLI preservation |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
 | `tests/unit/test_onboarding.py` | Onboard approval gate, ledger resume, evidence-pack redaction |

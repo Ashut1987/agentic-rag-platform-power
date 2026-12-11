@@ -159,7 +159,7 @@ class PerTenantPurgeTests(unittest.TestCase):
 
 class SeedTenantFlagTests(unittest.TestCase):
     def test_stake_flags_forwarded_only_when_set(self):
-        from agentic_rag_platform import deployment
+        from agentic_rag_platform import deployment, deployment_compose
 
         calls = []
 
@@ -169,7 +169,7 @@ class SeedTenantFlagTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        with patch.object(deployment, "run_compose", fake_run_compose):
+        with patch.object(deployment_compose, "run_compose", fake_run_compose):
             deployment.seed_tenant(
                 Path(".env"),
                 Path("compose.yaml"),
@@ -186,7 +186,7 @@ class SeedTenantFlagTests(unittest.TestCase):
         self.assertIn("--retention-days", create_call)
 
         calls.clear()
-        with patch.object(deployment, "run_compose", fake_run_compose):
+        with patch.object(deployment_compose, "run_compose", fake_run_compose):
             deployment.seed_tenant(Path(".env"), Path("compose.yaml"), {}, "globex")
         create_call = [c for c in calls if "create-tenant" in c][0]
         self.assertNotIn("--stake-preset", create_call)

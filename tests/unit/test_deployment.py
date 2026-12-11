@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agentic_rag_platform import deployment
+from agentic_rag_platform import deployment, deployment_smoke
 
 
 def _load_fake_server():
@@ -176,7 +176,7 @@ class SmokeClientTests(unittest.TestCase):
             (404, {"detail": "Job not found."}),
             (200, {"generation": "insufficient evidence", "sources": []}),
         ]
-        with patch.object(deployment, "_http_json", side_effect=responses) as http:
+        with patch.object(deployment_smoke, "_http_json", side_effect=responses) as http:
             result = deployment.run_smoke(
                 acme_email="owner@acme.test",
                 acme_password="acme-pw",  # pragma: allowlist secret
@@ -215,7 +215,7 @@ class SmokeClientTests(unittest.TestCase):
             (200, [{"event": "queued"}, {"event": "dead_lettered"}]),
             (200, [{"id": "poison-1", "status": "dead_lettered"}]),
         ]
-        with patch.object(deployment, "_http_json", side_effect=responses) as http:
+        with patch.object(deployment_smoke, "_http_json", side_effect=responses) as http:
             result = deployment.run_smoke(
                 acme_email="owner@acme.test",
                 acme_password="acme-pw",  # pragma: allowlist secret
