@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from dotenv import load_dotenv
 
+from ..application.workers import IntakeGuardInput, execute_worker, register_intake_guard
 from ..application.workflows import (
     TaskExecutionError,
     TaskWorkflowRegistry,
@@ -33,7 +34,12 @@ from ..auth.service import Principal
 from ..auth.store import AppDbStore
 from ..config import load_settings
 from ..domain.tasks import RetrieveAnswerResult, TaskRequest, TaskResponse
-from ..domain.workers import reset_current_budget, resolve_job_budget, set_current_budget
+from ..domain.workers import (
+    WorkerRegistry,
+    reset_current_budget,
+    resolve_job_budget,
+    set_current_budget,
+)
 from ..observability.tracing import _llm_usage_var, get_llm_usage, reset_llm_usage
 from ..retrieval.graph import GraphState, ProductionAgentGraph, _trace_node
 from ..retrieval.pipeline import (
@@ -135,6 +141,7 @@ class JobWorker:
         telemetry_path: Any = None,
         token_cap: int = 0,
         app_db_path: Any = None,
+        intake_registry: Optional[WorkerRegistry] = None,
         schedule_store: Optional[ScheduleStore] = None,
         alert_webhook_url: str = "",
         lease_spike_threshold: int = 5,
@@ -159,6 +166,7 @@ class JobWorker:
         self.telemetry_path = telemetry_path
         self.token_cap = token_cap
         self.app_db_path = app_db_path
+        self.intake_registry = intake_registry
         self.schedule_store = schedule_store
         self.alert_webhook_url = alert_webhook_url
         self.lease_spike_threshold = lease_spike_threshold
@@ -301,7 +309,19 @@ class JobWorker:
         try:
             from pydantic import TypeAdapter
 
-            request = TypeAdapter(TaskRequest).validate_python(job.payload)
+            if self.intake_registry is not None:
+                # Intake guard (M9 #1): stored payloads (incl. scheduler
+                # templates that bypass API validation) fail deterministically
+                # here instead of retrying into dead-letter. Tenant-required
+                # enforcement stays at the API principal layer, hence False.
+                guarded = await execute_worker(
+                    self.intake_registry,
+                    "intake_guard",
+                    IntakeGuardInput(payload=job.payload, tenant_id=job.tenant_id),
+                )
+                request = TypeAdapter(TaskRequest).validate_python(guarded.payload)
+            else:
+                request = TypeAdapter(TaskRequest).validate_python(job.payload)
             if self.token_cap > 0 and job.tenant_id:
                 cap_check = await asyncio.to_thread(
                     check_tenant_token_budget, job.tenant_id, self.token_cap, self.telemetry_path
@@ -546,6 +566,7 @@ def main() -> None:
         job_token_budget=getattr(settings, "job_token_budget", 0),
         job_max_llm_calls=getattr(settings, "job_max_llm_calls", 0),
         app_db_path=settings.app_db_file,
+        intake_registry=register_intake_guard(),
         schedule_store=schedule_store,
         alert_webhook_url=getattr(settings, "alert_webhook_url", ""),
         lease_spike_threshold=getattr(settings, "alert_lease_spike_threshold", 5),

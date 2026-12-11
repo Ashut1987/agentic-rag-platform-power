@@ -15,13 +15,14 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from ..domain.tasks import (
     CompareResult,
     ExtractResult,
     RetrieveAnswerResult,
     SourceCitation,
+    TaskRequest,
 )
 from ..domain.workers import (
     BudgetClass,
@@ -208,6 +209,54 @@ class RenderOutputInput(BaseModel):
 
 class RenderOutput(BaseModel):
     rendered: Optional[str] = None
+
+
+class IntakeGuardInput(BaseModel):
+    payload: Dict[str, Any]
+    tenant_id: Optional[str] = None
+    tenant_required: bool = False
+
+
+class IntakeGuardOutput(BaseModel):
+    task_type: str
+    payload: Dict[str, Any]
+
+
+def intake_guard_handler(payload: IntakeGuardInput) -> IntakeGuardOutput:
+    """Validate a stored/submitted payload against the task union.
+
+    Deterministic failures raise TaskExecutionError(422) with a
+    generic message — pydantic's own error text embeds input values,
+    which must never leak into job errors or audit details.
+    """
+    if payload.tenant_required and not payload.tenant_id:
+        raise TaskExecutionError("Tenant selection required for this task.", 422)
+    if not isinstance(payload.payload, dict) or "task_type" not in payload.payload:
+        raise TaskExecutionError("Invalid task payload.", 422)
+    try:
+        validated = TypeAdapter(TaskRequest).validate_python(payload.payload)
+    except ValidationError:
+        raise TaskExecutionError("Invalid task payload.", 422) from None
+    return IntakeGuardOutput(
+        task_type=validated.task_type, payload=validated.model_dump(mode="json")
+    )
+
+
+def register_intake_guard(registry: Optional[WorkerRegistry] = None) -> WorkerRegistry:
+    """Registry holding only the intake guard (worker claim-time seam)."""
+    registry = registry or WorkerRegistry()
+    registry.register(
+        WorkerSpec(
+            name="intake_guard",
+            version="1.0.0",
+            kind=WorkerKind.SCRIPT,
+            input_schema=IntakeGuardInput,
+            output_schema=IntakeGuardOutput,
+            handler=intake_guard_handler,
+            tenant_scoped=True,
+        )
+    )
+    return registry
 
 
 def _make_extraction_generation_handler(generator_llm: Any):
