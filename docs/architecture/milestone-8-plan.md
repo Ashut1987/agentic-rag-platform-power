@@ -221,6 +221,18 @@ loading or tool/credential brokering (Phase C/D).
 - **Freeze:** items land in order #1→#7, one PR each; Phase C planning
   starts only when #4's audit trail is live (it is Phase C's input).
 
+## Follow-ups (tracked, non-blocking)
+
+- **Golden-path duration watch:** the poison-smoke dead-letter proof
+  adds retry-backoff + poll time (~15–30s) to every golden-path run.
+  Current job duration is ~5 min against a 30-min timeout — acceptable
+  for the proof it buys. If duration creeps toward ~10 min, speed the
+  poison path up (e.g. seed the poison job via the store with
+  `max_attempts=1` during smoke setup instead of the API-default 3).
+- Requirements-subset generation is folded into the god-module split
+  tracked in `milestone-6-plan.md` (generate `requirements-api.txt`
+  from `requirements.txt` when `deployment.py` is next touched).
+
 ## Exit criteria
 
 1. All seven items merged as separate PRs; suite + golden-path CI green.
