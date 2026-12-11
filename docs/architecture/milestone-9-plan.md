@@ -138,6 +138,19 @@
   deployment/onboarding split and execution-layering note from
   Milestones 6–8 remain carried follow-ups, untouched here.)
 
+## Follow-ups (tracked, non-blocking)
+
+- **Conformance packaging decision (due at Phase D start, before the
+  first overlay worker lands):** `tests/conformance/` is not shipped
+  in the wheel (`packages.find where = ["src"]` verified), so an
+  overlay repo importing the kernel package still cannot import the
+  kit. Decide: ship `agentic_rag_platform/conformance.py` inside the
+  package vs overlay repos copying `tests/conformance/`. In-repo
+  promotion (this milestone #5) is done as planned either way.
+- **Ingestion `asyncio.run` boundary:** `ingest()` is a sync CLI entry
+  point; any future async ingest endpoint must call it via a
+  threadpool (comment added at the call site in #5 review fix).
+
 ## Exit criteria
 
 1. All five items merged as separate PRs; suite + golden-path CI green.

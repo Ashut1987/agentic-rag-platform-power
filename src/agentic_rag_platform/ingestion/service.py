@@ -132,6 +132,8 @@ def ingest(
         index_ready_timeout_seconds=settings.index_ready_timeout_seconds,
         promote_fn=promote_staged_namespace,
     )
+    # Sync CLI entry point only: async callers must run ingest() via a
+    # threadpool (asyncio.run cannot nest inside a running loop).
     return asyncio.run(_ingest_stages(registry, settings, data_dir, staging_namespace))
 
 
