@@ -44,7 +44,11 @@ class ConditionalRoute(BaseModel):
 
 
 class PipelineSpec(BaseModel):
-    """Versioned pipeline definition over registered workers."""
+    """Versioned pipeline definition over registered workers.
+
+    Worker names must be unique within a pipeline — even across
+    versions — because the LangGraph node key is the worker name.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

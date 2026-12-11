@@ -40,7 +40,10 @@ jobs:
           ruff format --check .
           python -m pytest
           bandit -c pyproject.toml -r src
-          # TEMPORARY: ignore the four unpatched orjson PYSECs (see security.yml)
+          # TEMPORARY (2026-12-11, tracking #25): orjson 3.13.0 (via pinecone)
+          # has four PYSEC advisories with no fixed release yet. Ignored by
+          # exact ID until upstream ships a fix — remove when pip-audit
+          # passes bare (see #25). Keep in sync with security.yml.
           pip-audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
       - name: Validate container configuration
         env:
