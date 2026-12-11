@@ -67,6 +67,9 @@ class OnboardConfig:
     tenant_slug: str = "acme"
     peer_tenant_slug: str = "globex"
     stake_file: Optional[Path] = None
+    stake_preset: Optional[str] = None
+    data_classification: Optional[str] = None
+    retention_days: Optional[int] = None
     requirement_file: Optional[Path] = None
     golden_file: Path = deployment.REPO_ROOT / "tests" / "fixtures" / "golden-set.json"
     work_dir: Path = deployment.REPO_ROOT / ".onboard"
@@ -163,9 +166,24 @@ class OnboardRun:
         )
         return "postgres ready, roles converged"
 
+    def _stake_preset_name(self) -> Optional[str]:
+        if self.config.stake_preset:
+            return self.config.stake_preset
+        if self.config.stake_file:
+            raw = yaml.safe_load(Path(self.config.stake_file).read_text(encoding="utf-8")) or {}
+            if isinstance(raw, dict):
+                return raw.get("preset")
+        return None
+
     def _seed_tenant(self) -> str:
         deployment.seed_tenant(
-            self.config.env_file, self.config.compose_file, self.effective, self.config.tenant_slug
+            self.config.env_file,
+            self.config.compose_file,
+            self.effective,
+            self.config.tenant_slug,
+            stake_preset=self._stake_preset_name(),
+            data_classification=self.config.data_classification,
+            retention_days=self.config.retention_days,
         )
         return f"tenant {self.config.tenant_slug} seeded"
 
@@ -321,17 +339,19 @@ class OnboardRun:
                 commit = out.stdout.strip()
         except Exception:  # noqa: BLE001 - evidence stamp is best-effort
             commit = "unknown"
-        stake_name = None
-        if self.config.stake_file:
-            raw = yaml.safe_load(Path(self.config.stake_file).read_text(encoding="utf-8")) or {}
-            if isinstance(raw, dict):
-                stake_name = raw.get("preset")
+        stake_name = self._stake_preset_name()
         pack: Dict[str, Any] = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "source_commit": commit,
             "tenant_slug": self.config.tenant_slug,
             "peer_tenant_slug": self.config.peer_tenant_slug,
             "stake_preset": stake_name,
+            "tenant_stake": {
+                "stake_profile": stake_name,
+                "data_classification": self.config.data_classification,
+                "retention_days": self.config.retention_days,
+                "applied_on": "tenant creation (pre-existing tenants keep stored stake)",
+            },
             "posture": {k: self.effective.get(k) for k in posture_keys if k in self.effective},
             "recommendation": {
                 "archetype": self.recommendation.get("archetype"),
@@ -372,6 +392,8 @@ class OnboardRun:
             f"- Source commit: {commit}",
             f"- Tenant: `{self.config.tenant_slug}` (peer negative-test tenant: `{self.config.peer_tenant_slug}`)",
             f"- Stake preset: {stake_name or 'none'}",
+            f"- Data classification: {self.config.data_classification or 'not set (global default)'}",
+            f"- Retention days: {self.config.retention_days if self.config.retention_days is not None else 'global default'}",
             f"- Approved by operator: {self.approved}",
             "",
             "## Posture (no secret values)",
@@ -445,6 +467,18 @@ def main() -> None:
     parser.add_argument("--tenant-slug", default="acme")
     parser.add_argument("--peer-tenant-slug", default="globex")
     parser.add_argument("--stake-file", default=None)
+    parser.add_argument(
+        "--stake-preset",
+        default=None,
+        choices=["private-pilot", "regulated-enterprise"],
+        help="Stake preset persisted on the tenant at creation (Milestone 8 #1)",
+    )
+    parser.add_argument(
+        "--classification",
+        default=None,
+        choices=["public", "internal", "confidential", "restricted"],
+    )
+    parser.add_argument("--retention-days", type=int, default=None)
     parser.add_argument("--requirement-file", default=None)
     parser.add_argument(
         "--golden-file",
@@ -478,6 +512,9 @@ def main() -> None:
         tenant_slug=args.tenant_slug,
         peer_tenant_slug=args.peer_tenant_slug,
         stake_file=Path(args.stake_file) if args.stake_file else None,
+        stake_preset=args.stake_preset,
+        data_classification=args.classification,
+        retention_days=args.retention_days,
         requirement_file=Path(args.requirement_file) if args.requirement_file else None,
         golden_file=Path(args.golden_file),
         work_dir=Path(args.work_dir),

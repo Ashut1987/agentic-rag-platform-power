@@ -171,17 +171,53 @@ class JobStore:
         """Scrub payload/result from terminal jobs older than the window.
 
         Keeps status/counts/error for audit while removing prompt and
-        answer text (ADR 0002 prerequisite). Returns rows scrubbed.
+        answer text (ADR 0002 prerequisite). Per-tenant retention
+        (Milestone 8 #1): a tenant's persisted `retention_days`
+        overrides the deployment-global window when set; tenants
+        without one (and tenant-less jobs) use the global window.
+        Returns rows scrubbed.
         """
         now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
-        cutoff = (now - timedelta(days=older_than_days)).isoformat()
+        cutoffs: Dict[Optional[int], str] = {}
+
+        def _cutoff(days: int) -> str:
+            if days not in cutoffs:
+                cutoffs[days] = (now - timedelta(days=days)).isoformat()
+            return cutoffs[days]
+
         with self._connect() as conn:
-            cursor = conn.execute(
-                "UPDATE jobs SET payload_json = '{}', result_json = NULL"
+            retentions: Dict[str, int] = {}
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tenants'"
+                )
+            }
+            if tables:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(tenants)")}
+                if "retention_days" in columns:
+                    retentions = {
+                        row[0]: int(row[1])
+                        for row in conn.execute(
+                            "SELECT id, retention_days FROM tenants WHERE retention_days IS NOT NULL"
+                        )
+                    }
+            rows = conn.execute(
+                "SELECT id, tenant_id, finished_at FROM jobs"
                 " WHERE status IN ('succeeded', 'failed', 'cancelled')"
-                " AND finished_at IS NOT NULL AND finished_at < ?"
-                " AND (payload_json <> '{}' OR result_json IS NOT NULL)",
-                (cutoff,),
+                " AND finished_at IS NOT NULL"
+                " AND (payload_json <> '{}' OR result_json IS NOT NULL)"
+            ).fetchall()
+            scrub_ids = [
+                row["id"]
+                for row in rows
+                if row["finished_at"] < _cutoff(retentions.get(row["tenant_id"], older_than_days))
+            ]
+            if not scrub_ids:
+                return 0
+            cursor = conn.executemany(
+                "UPDATE jobs SET payload_json = '{}', result_json = NULL WHERE id = ?",
+                [(job_id,) for job_id in scrub_ids],
             )
             return cursor.rowcount
 

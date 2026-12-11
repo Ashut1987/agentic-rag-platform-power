@@ -108,7 +108,13 @@ class OnboardTests(unittest.TestCase):
         return OnboardConfig(**values)
 
     def test_happy_path_writes_redacted_evidence_pack(self):
-        run_onboard(self._config())
+        run_onboard(
+            self._config(
+                stake_preset="private-pilot",
+                data_classification="internal",
+                retention_days=14,
+            )
+        )
 
         pack_text = (self.work_dir / "evidence-pack.json").read_text(encoding="utf-8")
         pack = json.loads(pack_text)
@@ -116,6 +122,15 @@ class OnboardTests(unittest.TestCase):
         self.assertTrue(pack["approved"])
         self.assertEqual(pack["evaluation"]["metrics"]["recall_at_k"], 1.0)
         self.assertEqual(pack["smoke_checks"], ["login ok"])
+        self.assertEqual(
+            pack["tenant_stake"],
+            {
+                "stake_profile": "private-pilot",
+                "data_classification": "internal",
+                "retention_days": 14,
+                "applied_on": "tenant creation (pre-existing tenants keep stored stake)",
+            },
+        )
         for secret in [
             JWT_SECRET,
             "owner-secret-pw",

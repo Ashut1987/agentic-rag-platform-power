@@ -230,7 +230,16 @@ def _exec_psql(env_file, compose_file, env, db, sql_file=None, sql=None, variabl
     )
 
 
-def seed_tenant(env_file, compose_file, env, slug: str) -> None:
+def seed_tenant(
+    env_file,
+    compose_file,
+    env,
+    slug: str,
+    *,
+    stake_preset: Optional[str] = None,
+    data_classification: Optional[str] = None,
+    retention_days: Optional[int] = None,
+) -> None:
     listed = run_compose(
         ["run", "--rm", "api", "agentic-rag-auth", "list-tenants"],
         env_file=env_file,
@@ -243,8 +252,25 @@ def seed_tenant(env_file, compose_file, env, slug: str) -> None:
         print(f"Tenant '{slug}' already exists.")
         return
     print(f"Tenant '{slug}' not found; creating it...")
+    create_args = [
+        "run",
+        "--rm",
+        "api",
+        "agentic-rag-auth",
+        "create-tenant",
+        "--slug",
+        slug,
+        "--name",
+        slug,
+    ]
+    if stake_preset:
+        create_args += ["--stake-preset", stake_preset]
+    if data_classification:
+        create_args += ["--classification", data_classification]
+    if retention_days is not None:
+        create_args += ["--retention-days", str(retention_days)]
     run_compose(
-        ["run", "--rm", "api", "agentic-rag-auth", "create-tenant", "--slug", slug, "--name", slug],
+        create_args,
         env_file=env_file,
         compose_file=compose_file,
         env=env,
