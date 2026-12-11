@@ -262,6 +262,15 @@ class AppDbStore:
             ).fetchone()
         return Tenant(**dict(row)) if row else None
 
+    def get_tenant_by_id(self, tenant_id: str) -> Optional[Tenant]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, slug, name, stake_profile, data_classification, retention_days"
+                " FROM tenants WHERE id = ?",
+                (tenant_id,),
+            ).fetchone()
+        return Tenant(**dict(row)) if row else None
+
     def create_user(
         self,
         email: str,
