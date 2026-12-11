@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     tenant_slug TEXT,
     scopes_json TEXT NOT NULL DEFAULT '[]',
     enabled INTEGER NOT NULL DEFAULT 1,
+    expect_output INTEGER NOT NULL DEFAULT 0,
     last_run_at TEXT,
     next_run_at TEXT NOT NULL,
     last_job_id TEXT,
@@ -77,6 +78,7 @@ class ScheduledJobRecord:
     last_job_id: Optional[str]
     created_at: str
     updated_at: str
+    expect_output: bool = False
 
 
 class ScheduleStore:
@@ -98,6 +100,11 @@ class ScheduleStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(_SCHEMA)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(scheduled_jobs)")}
+            if columns and "expect_output" not in columns:
+                connection.execute(
+                    "ALTER TABLE scheduled_jobs ADD COLUMN expect_output INTEGER NOT NULL DEFAULT 0"
+                )
             connection.commit()
 
     @staticmethod
@@ -106,6 +113,7 @@ class ScheduleStore:
         payload = json.loads(data.pop("payload_json"))
         scopes = json.loads(data.pop("scopes_json") or "[]")
         data["enabled"] = bool(data["enabled"])
+        data["expect_output"] = bool(data.get("expect_output") or 0)
         return ScheduledJobRecord(payload=payload, scopes=scopes, **data)
 
     def create_schedule(
@@ -119,6 +127,7 @@ class ScheduleStore:
         tenant_slug: Optional[str] = None,
         scopes: Optional[List[str]] = None,
         enabled: bool = True,
+        expect_output: bool = False,
         now: Optional[datetime] = None,
     ) -> ScheduledJobRecord:
         if not _NAME_PATTERN.match(name or ""):
@@ -137,6 +146,7 @@ class ScheduleStore:
             tenant_slug=tenant_slug,
             scopes=list(scopes) if scopes else list(DEFAULT_SCOPES),
             enabled=enabled,
+            expect_output=expect_output,
             last_run_at=None,
             next_run_at=next_run.isoformat(),
             last_job_id=None,
@@ -152,9 +162,9 @@ class ScheduleStore:
                 raise ValueError(f"Schedule {name!r} already exists for this tenant.")
             conn.execute(
                 "INSERT INTO scheduled_jobs (id, name, cron_expr, task_type, payload_json,"
-                " tenant_id, tenant_slug, scopes_json, enabled, last_run_at, next_run_at,"
-                " last_job_id, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " tenant_id, tenant_slug, scopes_json, enabled, expect_output, last_run_at,"
+                " next_run_at, last_job_id, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record.id,
                     record.name,
@@ -165,6 +175,7 @@ class ScheduleStore:
                     record.tenant_slug,
                     json.dumps(record.scopes),
                     int(record.enabled),
+                    int(record.expect_output),
                     record.last_run_at,
                     record.next_run_at,
                     record.last_job_id,
@@ -182,6 +193,14 @@ class ScheduleStore:
                 "SELECT * FROM scheduled_jobs WHERE name = ? AND (? IS NULL OR tenant_id IS ?)"
                 " ORDER BY created_at LIMIT 1",
                 (name, tenant_id, tenant_id),
+            ).fetchone()
+        return self._from_row(row) if row else None
+
+    def get_schedule_by_last_job_id(self, job_id: str) -> Optional[ScheduledJobRecord]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduled_jobs WHERE last_job_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (job_id,),
             ).fetchone()
         return self._from_row(row) if row else None
 

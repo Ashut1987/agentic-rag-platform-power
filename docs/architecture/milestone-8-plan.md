@@ -1,6 +1,6 @@
 # Milestone 8 — Master Dispatcher (Multi-Agent Phase B)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#4 merged in PRs #28–#31, #5 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#5 merged in PRs #28–#32, #6 implemented on its branch)
 - Baseline: `main` @ `990e2fd` (M7 merged; 234 unit tests green; ~8.6/10)
 - Target: the job worker becomes a **master dispatcher** — it routes work by
   task + tenant stake, enforces per-job budgets/deadlines, dead-letters
@@ -153,6 +153,19 @@
   product integration in M8.
 - Acceptance: detector tests with fake clocks; webhook failure never
   blocks job execution.
+- **Implemented (item #6 PR):** `jobs/health.py` — pure detectors
+  (`lease_spike_alert` threshold, `stall_alerts` over running jobs past
+  lease expiry + grace, `zero_output_alert` for schedules flagged
+  `expect_output` whose succeeded job produced no result artifact;
+  `scheduled_jobs.expect_output` column + CLI `--expect-output`) and
+  `emit_alert` (structured warning log + optional webhook POST of
+  metadata only, failures logged and swallowed). Worker loop runs
+  stall detection before reaping (so stalled jobs alert before being
+  reclaimed), spike detection on the reap count, and zero-output
+  checks after schedule-materialised jobs complete. Settings
+  `ALERT_WEBHOOK_URL`/`ALERT_LEASE_SPIKE_THRESHOLD` (default 5)/
+  `ALERT_STALL_AFTER_SECONDS` (default 60) with full plumbing
+  (compose parity test included).
 
 ### #7 Docs + claims
 - Overview (dispatcher model), repository guide (new tables/modules),

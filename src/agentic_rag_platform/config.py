@@ -66,6 +66,10 @@ class PlatformSettings:
     job_deadline_seconds: int = 0
     job_token_budget: int = 0
     job_max_llm_calls: int = 0
+    # Health alert hooks (Milestone 8 #6): webhook URL empty = log-only.
+    alert_webhook_url: str = ""
+    alert_lease_spike_threshold: int = 5
+    alert_stall_after_seconds: int = 60
     oidc_issuer_url: Optional[str] = None
     oidc_audience: Optional[str] = None
     oidc_jwks_uri: Optional[str] = None
@@ -122,6 +126,8 @@ class PlatformSettings:
         for budget_field in ("job_deadline_seconds", "job_token_budget", "job_max_llm_calls"):
             if getattr(self, budget_field) < 0:
                 raise ConfigurationError(f"{budget_field} must not be negative.")
+        if self.alert_lease_spike_threshold < 0 or self.alert_stall_after_seconds < 0:
+            raise ConfigurationError("alert thresholds must not be negative.")
         if not 1 <= self.api_port <= 65535:
             raise ConfigurationError("api_port must be between 1 and 65535.")
         if not self.retrieval_profile.strip():
@@ -203,6 +209,9 @@ class PlatformSettings:
             job_deadline_seconds=int(os.getenv("JOB_DEADLINE_SECONDS", "0")),
             job_token_budget=int(os.getenv("JOB_TOKEN_BUDGET", "0")),
             job_max_llm_calls=int(os.getenv("JOB_MAX_LLM_CALLS", "0")),
+            alert_webhook_url=os.getenv("ALERT_WEBHOOK_URL", ""),
+            alert_lease_spike_threshold=int(os.getenv("ALERT_LEASE_SPIKE_THRESHOLD", "5")),
+            alert_stall_after_seconds=int(os.getenv("ALERT_STALL_AFTER_SECONDS", "60")),
             oidc_issuer_url=os.getenv("OIDC_ISSUER_URL") or None,
             oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
             oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,

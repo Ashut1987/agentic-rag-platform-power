@@ -63,6 +63,7 @@ on the repository root being on `sys.path`.
 | `auth/cli.py` | `agentic-rag-auth` provisioning CLI (tenants, users, API keys) |
 | `jobs/worker.py` | `agentic-rag-worker`: lease/heartbeat job execution with job-scoped principal, stake-aware claim-time routing, and telemetry |
 | `jobs/dispatcher.py` | Pure (task_type × stake preset) → pipeline routing table with fail-closed unknown presets |
+| `jobs/health.py` | Health alert detectors (lease spike / stall / zero-output) and log+webhook emission that never blocks execution |
 | `profiling/fingerprint.py` | Corpus signal extraction for the profiler |
 | `profiling/models.py` | Profiler requirement/result models |
 | `profiling/selector.py` | Advisory profile-dial recommendation (`agentic-rag-profile-corpus`) |
@@ -108,6 +109,7 @@ autonomous agent.
 | `tests/unit/test_job_budgets.py` | Per-job budget resolution/checks, mid-pipeline exhaustion, worker deadline failures, preset defaults |
 | `tests/unit/test_job_events.py` | Job lifecycle event sequences (success/retry/dead-letter/budget-blocked), events endpoint scoping, event purge |
 | `tests/unit/test_scheduler.py` | Schedule due/materialise semantics (fake clock), idempotent firing, CAS advancement, skip-missed, worker poller integration |
+| `tests/unit/test_health_alerts.py` | Alert detectors (fake clocks), webhook emission/failure isolation, worker stall/spike/zero-output integration |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |

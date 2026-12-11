@@ -517,6 +517,17 @@ class JobStore:
             ).fetchall()
         return [self._from_row(row) for row in rows]
 
+    def list_stalled_running(self, before_iso: str) -> List[Dict[str, Any]]:
+        """Running jobs whose lease expired before `before_iso` (health #6)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id AS job_id, tenant_id, lease_expires_at, started_at FROM jobs"
+                " WHERE status = 'running' AND lease_expires_at IS NOT NULL"
+                " AND lease_expires_at < ? ORDER BY lease_expires_at",
+                (before_iso,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def record_event(
         self,
         job_id: str,
