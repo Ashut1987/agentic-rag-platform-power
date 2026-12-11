@@ -35,6 +35,23 @@ def main() -> None:
     p_tenant = sub.add_parser("create-tenant")
     p_tenant.add_argument("--slug", required=True)
     p_tenant.add_argument("--name", required=True)
+    p_tenant.add_argument(
+        "--stake-preset",
+        default=None,
+        choices=["private-pilot", "regulated-enterprise"],
+        help="StakeProfile preset persisted on the tenant (Milestone 8 #1)",
+    )
+    p_tenant.add_argument(
+        "--classification",
+        default=None,
+        choices=["public", "internal", "confidential", "restricted"],
+    )
+    p_tenant.add_argument(
+        "--retention-days",
+        type=int,
+        default=None,
+        help="Per-tenant terminal-payload retention override (default: deployment global)",
+    )
 
     p_user = sub.add_parser("create-user")
     p_user.add_argument("--email", required=True)
@@ -60,8 +77,22 @@ def main() -> None:
     store = _store()
 
     if args.command == "create-tenant":
-        tenant = store.create_tenant(args.slug, args.name)
-        print(f"tenant id={tenant.id} slug={tenant.slug} name={tenant.name}")
+        tenant = store.create_tenant(
+            args.slug,
+            args.name,
+            stake_profile=args.stake_preset,
+            data_classification=args.classification,
+            retention_days=args.retention_days,
+        )
+        extras = []
+        if tenant.stake_profile:
+            extras.append(f"stake={tenant.stake_profile}")
+        if tenant.data_classification:
+            extras.append(f"classification={tenant.data_classification}")
+        if tenant.retention_days is not None:
+            extras.append(f"retention_days={tenant.retention_days}")
+        suffix = f" ({', '.join(extras)})" if extras else ""
+        print(f"tenant id={tenant.id} slug={tenant.slug} name={tenant.name}{suffix}")
     elif args.command == "create-user":
         tenant = store.get_tenant_by_slug(args.tenant_slug)
         if tenant is None:

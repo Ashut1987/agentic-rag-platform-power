@@ -154,6 +154,13 @@ or autonomous-agent claims — all remain non-targets below.
   over-matched `HTTPStatusError`), retry backoff is capped at 2.0s
   per sleep, and sync handlers run via threadpool + `wait_for` so
   their timeouts are enforced (thread itself not cancellable).
+- **Conformance helpers promotion (from #5 review, tracked with
+  StakeProfile Phase 1.1):** the `assert_*` helpers currently live in
+  `tests/unit/test_worker_conformance.py` (copyable by design). Before /
+  as the first overlay application (Phase D) starts, promote them to an
+  importable `tests/conformance/` helper module so overlay repos import
+  rather than copy them; update the kit's dummy-worker tests to consume
+  the import. Trigger: first Phase D PR that adds an app worker.
 
 ## Non-targets (unchanged discipline)
 
@@ -161,7 +168,7 @@ or autonomous-agent claims — all remain non-targets below.
   `job_events` audit (Phase B, Milestone 8 candidate).
 - Kernel worker library — intake guard, query planner, deterministic
   verifier utilities, ingestion framework (Phase C).
-- India Power overlay implementation (Phase D) and UI template (Phase E).
+- Overlay application implementations (Phase D) and UI template (Phase E).
 - Dynamic/YAML-defined agents or pipelines; LLM-chosen routing; tool
   registry and credential brokering for workers (designed later, as
   registered code with per-worker permissions).

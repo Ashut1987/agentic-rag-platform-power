@@ -48,7 +48,7 @@ The shipped replacement default is `bootstrap-general` (PR-A).
 
 | Archetype | Chunking | Embedding | Retrieval |
 | --- | --- | --- | --- |
-| Legal / regulatory (e.g. India Power) | Hierarchy-aware: clause/sub-regulation chunks (300–800 tokens), parent section retained, breadcrumbs; tables intact | BGE-M3 (1024-dim, multilingual, 8k context) | Filtered hybrid: dense + keyword → RRF → BGE reranker → parent expansion; score threshold → refuse |
+| Legal / regulatory | Hierarchy-aware: clause/sub-regulation chunks (300–800 tokens), parent section retained, breadcrumbs; tables intact | BGE-M3 (1024-dim, multilingual, 8k context) | Filtered hybrid: dense + keyword → RRF → BGE reranker → parent expansion; score threshold → refuse |
 | Support KB / FAQ | Recursive 400–600 tokens, ~15% overlap by heading | Small multilingual (MiniLM/E5-small class) | Dense top-20 → rerank → top-5; keyword leg optional |
 | Manuals & procedures | Heading/step-aware, keep step sequences and tables | BGE-small/MiniLM class | Dense + keyword; larger parents for how-to synthesis |
 | Research papers | Section-based (abstract/intro/methods/results), 600–1,200 tokens | BGE-M3 or domain model | Dense + rerank; citations at section/page level |

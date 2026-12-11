@@ -36,7 +36,10 @@ CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY,
     slug TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    stake_profile TEXT,
+    data_classification TEXT,
+    retention_days INTEGER
 );
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
@@ -109,11 +112,21 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode()).hexdigest()
 
 
+# Closed data-classification levels (Milestone 8 #1; mirrors the IT
+# security policy classification in the demo corpus).
+DATA_CLASSIFICATIONS = {"public", "internal", "confidential", "restricted"}
+
+
 @dataclass(frozen=True)
 class Tenant:
     id: str
     slug: str
     name: str
+    # StakeProfile Phase 1.1 persistence: all optional, NULL = not set
+    # (deployment globals apply). See docs/architecture/milestone-8-plan.md.
+    stake_profile: Optional[str] = None
+    data_classification: Optional[str] = None
+    retention_days: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -172,20 +185,69 @@ class AppDbStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(_SCHEMA)
+            self._ensure_tenant_stake_columns(connection)
             connection.commit()
+
+    @staticmethod
+    def _ensure_tenant_stake_columns(connection: sqlite3.Connection) -> None:
+        """ALTER-if-missing migration for pre-1.1 app DBs (additive only)."""
+        existing = {row[1] for row in connection.execute("PRAGMA table_info(tenants)")}
+        additions = {
+            "stake_profile": "TEXT",
+            "data_classification": "TEXT",
+            "retention_days": "INTEGER",
+        }
+        for column, definition in additions.items():
+            if column not in existing:
+                connection.execute(f"ALTER TABLE tenants ADD COLUMN {column} {definition}")
 
     # -- tenants / users / memberships --------------------------------------
 
-    def create_tenant(self, slug: str, name: str) -> Tenant:
+    def create_tenant(
+        self,
+        slug: str,
+        name: str,
+        *,
+        stake_profile: Optional[str] = None,
+        data_classification: Optional[str] = None,
+        retention_days: Optional[int] = None,
+    ) -> Tenant:
         slug = slug.strip().lower()
         if not _SLUG_PATTERN.match(slug):
             raise ValueError("Tenant slug must be lowercase letters, digits, and hyphens.")
-        tenant = Tenant(id=uuid.uuid4().hex, slug=slug, name=name.strip())
+        if stake_profile is not None:
+            stake_profile = stake_profile.strip()
+            if not stake_profile or len(stake_profile) > 80:
+                raise ValueError("stake_profile must be a non-empty name of at most 80 chars.")
+        if data_classification is not None and data_classification not in DATA_CLASSIFICATIONS:
+            raise ValueError(
+                f"data_classification must be one of: {', '.join(sorted(DATA_CLASSIFICATIONS))}."
+            )
+        if retention_days is not None and retention_days < 1:
+            raise ValueError("retention_days must be at least 1 when set (NULL = global).")
+        tenant = Tenant(
+            id=uuid.uuid4().hex,
+            slug=slug,
+            name=name.strip(),
+            stake_profile=stake_profile,
+            data_classification=data_classification,
+            retention_days=retention_days,
+        )
         try:
             with self._connect() as conn:
                 conn.execute(
-                    "INSERT INTO tenants (id, slug, name, created_at) VALUES (?, ?, ?, ?)",
-                    (tenant.id, tenant.slug, tenant.name, _now_iso()),
+                    "INSERT INTO tenants"
+                    " (id, slug, name, created_at, stake_profile, data_classification, retention_days)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        tenant.id,
+                        tenant.slug,
+                        tenant.name,
+                        _now_iso(),
+                        tenant.stake_profile,
+                        tenant.data_classification,
+                        tenant.retention_days,
+                    ),
                 )
         except sqlite3.IntegrityError as error:
             raise ValueError(f"Tenant slug {slug!r} already exists.") from error
@@ -194,7 +256,9 @@ class AppDbStore:
     def get_tenant_by_slug(self, slug: str) -> Optional[Tenant]:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, slug, name FROM tenants WHERE slug = ?", (slug.strip().lower(),)
+                "SELECT id, slug, name, stake_profile, data_classification, retention_days"
+                " FROM tenants WHERE slug = ?",
+                (slug.strip().lower(),),
             ).fetchone()
         return Tenant(**dict(row)) if row else None
 

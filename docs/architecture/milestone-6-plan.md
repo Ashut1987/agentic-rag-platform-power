@@ -58,9 +58,14 @@ path filters so docs-only PRs skip it.
 
 Tracked, deliberately not in this PR:
 
-- **StakeProfile Phase 1.1** — persist stake on the tenant row
+- **StakeProfile Phase 1.1** - persist stake on the tenant row
   (stake columns on tenant + per-tenant retention derived from it).
-  Phase 1 is mapping-only by design.
+  Phase 1 is mapping-only by design. Tracked alongside, from the
+  Milestone 7 #5 review: promote the worker conformance `assert_*`
+  helpers from `tests/unit/test_worker_conformance.py` into an
+  importable `tests/conformance/` module before/as the first overlay
+  application (Phase D) adds its first worker - see the follow-ups in
+  `milestone-7-plan.md`.
 - **God-module split** — `deployment.py` (~760 lines) and
   `onboarding.py` (~520) to be split by cohesion (core / smoke / CI)
   when next touched substantively; the shared-core seams (env,
