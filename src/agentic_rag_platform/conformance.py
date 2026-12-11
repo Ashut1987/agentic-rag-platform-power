@@ -12,7 +12,8 @@ minimal and versioned with the package.
 A worker is conformant when it passes: contract shape, schema
 round-trip, timeout enforcement, retry-policy classification, budget
 class, and tenant-context propagation. Execution governance itself
-lives in `domain.workers.run_worker`.
+lives in `application.worker_execution.run_worker` (re-exported as
+`domain.workers.run_worker` for compatibility, Milestone 11 #2).
 """
 
 import unittest

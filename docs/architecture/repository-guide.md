@@ -39,7 +39,8 @@ on the repository root being on `sys.path`.
 | `retrieval_profiles.py` | Retrieval-profile registry loading and validation |
 | `domain/tasks.py` | Request, response, citation, and result schemas for `retrieve_answer`, `extract`, `compare` |
 | `domain/profiles.py` | Versioned retrieval-profile contracts and hard constraints |
-| `domain/workers.py` | WorkerSpec contract, WorkerRef, bounded WorkerRegistry, and `run_worker` execution governance (timeout/transient retries/span attribution) |
+| `domain/workers.py` | WorkerSpec contract, WorkerRef, bounded WorkerRegistry, per-job budget context; delegating `run_worker`/`is_transient_error` compatibility wrappers |
+| `application/worker_execution.py` | Worker execution governance (timeout/threadpool, transient retries, budget check, span/token attribution) — canonical `run_worker` implementation |
 | `application/workflows.py` | Explicit bounded workflow registry; handlers compose workflow-step workers |
 | `application/workers.py` | Workflow-step workers (extraction/comparison generation, schema validation, rendering, intake guard) and shared payload/validation helpers |
 | `providers/vector_store.py` | `VectorStore` port and Pinecone adapter |
@@ -112,6 +113,7 @@ autonomous agent.
 | `tests/unit/test_overlay_spike.py` | Reference spike end to end: sources → scheduler → dispatcher routing → pipeline → ingestion → evaluation |
 | `tests/unit/test_sources.py` | SourceSpec validation (secret-free URLs, cron, duplicates), loader, scheduler registration/materialisation |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
+| `tests/unit/test_worker_execution_layering.py` | run_worker lives in application layer; domain.wrapper delegates and the domain module stays observability-free |
 | `tests/conformance/` | Re-export shim over `agentic_rag_platform.conformance` keeping the in-repo import path (canonical home is the shipped package module) |
 | `tests/unit/test_worker_conformance.py` | Conformance-kit consumer tests on dummy workers + external-style worker/pipeline proof |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
