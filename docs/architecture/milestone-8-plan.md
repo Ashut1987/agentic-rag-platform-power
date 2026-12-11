@@ -1,6 +1,6 @@
 # Milestone 8 — Master Dispatcher (Multi-Agent Phase B)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; item #1 implemented on `feature/milestone-8-item1`)
+- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; item #1 merged in PR #28, #2 implemented on its branch)
 - Baseline: `main` @ `990e2fd` (M7 merged; 234 unit tests green; ~8.6/10)
 - Target: the job worker becomes a **master dispatcher** — it routes work by
   task + tenant stake, enforces per-job budgets/deadlines, dead-letters
@@ -55,6 +55,18 @@
 - Acceptance: same job under two presets executes different registered
   pipelines (dummy pipelines in tests); unknown preset/stake values fail
   closed at seed/claim time with a clear error.
+- **Implemented (item #2 PR):** `jobs/dispatcher.py` — pure
+  `Dispatcher.resolve(task_type, stake_preset)` over a code-registered
+  routing table (both shipped presets currently map to each task's
+  default pipeline; `register_route` extends it in code), task-default
+  fallback, and `UnknownStakePresetError` fail-closed for values
+  outside the known preset names. The worker resolves stake from the
+  tenant row at claim time (`AppDbStore.get_tenant_by_id`); a
+  non-default `retrieve_answer` decision executes the routed compiled
+  pipeline via the route executor in `jobs.worker.main`, everything
+  else falls through to the existing registry handler (sync API path
+  unchanged). Dummy-pipeline routing and fail-closed behaviour proven
+  in `tests/unit/test_dispatcher.py`.
 
 ### #3 Per-job budgets & deadlines
 - `JobBudget` context (deadline, token budget remainder from the soft cap,

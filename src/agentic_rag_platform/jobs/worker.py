@@ -15,29 +15,104 @@ import logging
 import time
 import uuid
 from contextlib import suppress
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from dotenv import load_dotenv
 
 from ..application.workflows import (
     TaskExecutionError,
     TaskWorkflowRegistry,
+    _chunks,
+    _citations,
+    _response,
     build_task_registry,
 )
 from ..auth.service import Principal
+from ..auth.store import AppDbStore
 from ..config import load_settings
-from ..domain.tasks import TaskRequest
+from ..domain.tasks import RetrieveAnswerResult, TaskRequest, TaskResponse
 from ..observability.tracing import _llm_usage_var, get_llm_usage, reset_llm_usage
-from ..retrieval.graph import ProductionAgentGraph
+from ..retrieval.graph import GraphState, ProductionAgentGraph, _trace_node
+from ..retrieval.pipeline import (
+    PipelineRegistry,
+    compile_pipeline,
+    default_answer_pipeline,
+    default_predicates,
+    default_retrieval_pipeline,
+)
 from ..storage.jobs import JobRecord, JobStore
 from ..storage.request_metrics import (
     check_tenant_token_budget,
     initialize_metrics_store,
     record_request,
 )
+from .dispatcher import TASK_DEFAULT_PIPELINES, Dispatcher, DispatcherError, RouteDecision
 
 load_dotenv()
 logger = logging.getLogger(__name__)
+
+
+def _build_route_executor(graph: Any, pipeline_registry: PipelineRegistry, workflow_registry: Any):
+    """Route executor for stake-based dispatch (Milestone 8 #2).
+
+    Only `retrieve_answer` has a full compiled pipeline today: a
+    non-default routed pipeline for it is compiled and executed here;
+    every other decision (defaults, other task types) returns None to
+    fall through to the normal workflow handler, behaviour-identical.
+    """
+
+    async def executor(decision: RouteDecision, request: TaskRequest, principal: Any):
+        if request.task_type != "retrieve_answer":
+            return None
+        if (decision.pipeline_name, decision.pipeline_version) == TASK_DEFAULT_PIPELINES[
+            request.task_type
+        ]:
+            return None
+        try:
+            spec = pipeline_registry.resolve(decision.pipeline_name, decision.pipeline_version)
+            compiled = compile_pipeline(
+                spec,
+                graph.worker_registry,
+                default_predicates(graph),
+                state_schema=GraphState,
+                node_wrapper=lambda name, fn: _trace_node(name, fn, graph),
+            )
+        except Exception as error:  # noqa: BLE001 - routing failures are deterministic
+            raise TaskExecutionError(
+                f"Pipeline routing failed: {error}", status_code=422
+            ) from error
+        state = await compiled.ainvoke(
+            {
+                "query": request.query,
+                "document_type": request.document_type,
+                "source": request.source,
+                "loop_count": 0,
+                **(
+                    {"tenant_id": principal.tenant_id, "tenant_slug": principal.tenant_slug}
+                    if principal is not None and principal.tenant_id
+                    else {}
+                ),
+            }
+        )
+        chunks = [] if state.get("rejected") else _chunks(state)
+        warnings: list[str] = []
+        if state.get("critic_malformed"):
+            warnings.append(
+                "Critic output was malformed; answer returned without critic verification."
+            )
+        return _response(
+            request,
+            RetrieveAnswerResult(task_type="retrieve_answer", answer=state["generation"]),
+            _citations(chunks),
+            warnings=warnings,
+            retrieved_chunk_count=len(_chunks(state)),
+            critic_passed=(
+                None if state.get("critic_malformed") else not bool(state.get("rejected"))
+            ),
+            worker_registry=getattr(workflow_registry, "worker_registry", None),
+        )
+
+    return executor
 
 
 class JobWorker:
@@ -53,6 +128,13 @@ class JobWorker:
         payload_retention_days: int = 7,
         telemetry_path: Any = None,
         token_cap: int = 0,
+        app_db_path: Any = None,
+        dispatcher: Optional[Dispatcher] = None,
+        route_executor: Optional[
+            Callable[
+                [RouteDecision, TaskRequest, Optional[Principal]], Awaitable[Optional[TaskResponse]]
+            ]
+        ] = None,
     ) -> None:
         self.store = store
         self.registry = registry
@@ -63,7 +145,28 @@ class JobWorker:
         self.payload_retention_days = payload_retention_days
         self.telemetry_path = telemetry_path
         self.token_cap = token_cap
+        self.app_db_path = app_db_path
+        self.dispatcher = dispatcher
+        self.route_executor = route_executor
         self._last_purge_at = 0.0
+
+    def _stake_for(self, job: JobRecord) -> Optional[str]:
+        """Persisted stake preset for the job's tenant (None = unset).
+
+        Lookup failures (missing app DB/tenant row) fall back to None
+        (task-default routing); *unknown* persisted values fail closed
+        in Dispatcher.resolve, not here.
+        """
+        if not job.tenant_id or not self.app_db_path:
+            return None
+        try:
+            tenant = AppDbStore(self.app_db_path).get_tenant_by_id(job.tenant_id)
+        except Exception as error:  # noqa: BLE001 - routing falls back to defaults
+            logger.warning(
+                "Tenant stake lookup failed (%s); using task default.", type(error).__name__
+            )
+            return None
+        return tenant.stake_profile if tenant else None
 
     def _principal_for(self, job: JobRecord) -> Optional[Principal]:
         if not job.tenant_id:
@@ -128,7 +231,18 @@ class JobWorker:
                     raise TaskExecutionError(
                         "Daily token budget exceeded for this tenant.", status_code=429
                     )
-            response = await self.registry.execute(request, principal=self._principal_for(job))
+            principal = self._principal_for(job)
+            response = None
+            if self.dispatcher is not None:
+                stake = await asyncio.to_thread(self._stake_for, job)
+                try:
+                    decision = self.dispatcher.resolve(request.task_type, stake)
+                except DispatcherError as error:
+                    raise TaskExecutionError(str(error), status_code=422) from error
+                if self.route_executor is not None:
+                    response = await self.route_executor(decision, request, principal)
+            if response is None:
+                response = await self.registry.execute(request, principal=principal)
             result = response.model_dump(mode="json")
             await asyncio.to_thread(self.store.complete, job.id, self.worker_id, result)
             logger.info("Job %s succeeded (attempt %d).", job.id, job.attempts)
@@ -208,6 +322,9 @@ def main() -> None:
     graph = ProductionAgentGraph(settings)
     initialize_metrics_store(settings.telemetry_db_file)
     registry = build_task_registry(graph, graph.build_graph(), graph.build_retrieval_graph())
+    pipelines = PipelineRegistry()
+    pipelines.register_pipeline(default_answer_pipeline())
+    pipelines.register_pipeline(default_retrieval_pipeline())
     store = JobStore(settings.app_db_file)
     store.init_db()
     worker = JobWorker(
@@ -219,6 +336,9 @@ def main() -> None:
         payload_retention_days=getattr(settings, "job_payload_retention_days", 7),
         telemetry_path=settings.telemetry_db_file,
         token_cap=getattr(settings, "tenant_daily_token_cap", 0),
+        app_db_path=settings.app_db_file,
+        dispatcher=Dispatcher(),
+        route_executor=_build_route_executor(graph, pipelines, registry),
     )
     if args.once:
         asyncio.run(worker.run_once())

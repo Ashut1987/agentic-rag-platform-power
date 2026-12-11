@@ -117,6 +117,9 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# Public preset names (dispatcher routing validates against this set).
+PRESET_NAMES = frozenset(_PRESETS)
+
 _ENV_NAMES = {
     "auth_mode": "AUTH_MODE",
     "deployment_profile": "DEPLOYMENT_PROFILE",
