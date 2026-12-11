@@ -83,7 +83,9 @@ on the repository root being on `sys.path`.
 | `deployment_compose.py` | Compose provisioning: compose subprocess helpers, seeding/ingest, Postgres+RLS, stack startup, `start_accelerator` |
 | `deployment_smoke.py` | Accelerator smoke client (`run_smoke`) |
 | `deployment_ci.py` | CI golden path (`ci_golden_path`, fake-model fixture, ephemeral project/secrets) |
-| `onboarding.py` | `agentic-rag-onboard` CLI: staged onboarding with approval gate, resumable ledger, redacted evidence pack |
+| `onboarding.py` | `agentic-rag-onboard` facade (Milestone 11 #3b): re-exports stages/evidence surface, keeps `run_onboard` + CLI `main` |
+| `onboarding_stages.py` | Onboarding config, resumable ledger, stage list, and `OnboardRun` stage implementations |
+| `onboarding_evidence.py` | Redacted evidence pack builder (`build_evidence_pack`), delegated to by `OnboardRun._evidence_pack` |
 | `stake_profile.py` | StakeProfile contract, built-in presets, env generation, settings resolver |
 | `conformance.py` | Shipped worker conformance kit (`assert_*` helpers + dummy specs, versioned compatibility surface) — overlay repos import it from the installed wheel |
 
@@ -132,6 +134,7 @@ autonomous agent.
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
 | `tests/unit/test_onboarding.py` | Onboard approval gate, ledger resume, evidence-pack redaction |
+| `tests/unit/test_onboarding_facade.py` | Onboarding facade identity + module CLI preservation |
 | `tests/unit/test_prompt_injection_fixtures.py` | Prompt-injection plumbing regression fixtures (labelled not resistance proof) |
 | `tests/unit/test_prune.py` | Namespace prune safety rules |
 | `tests/integration/test_pgvector_live.py` | Live pgvector round-trip; runs only when `TEST_PGVECTOR_DSN` is set |
