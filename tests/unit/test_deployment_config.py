@@ -53,6 +53,27 @@ def _environment(compose: dict, service: str) -> dict:
     return dict(env or {})
 
 
+def _requirement_lines(path: Path) -> set:
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+
+
+class RequirementsParityTests(unittest.TestCase):
+    """requirements-api.txt / requirements-ui.txt are curated subsets of
+    requirements.txt; a dep added to only one silently ships missing
+    from an image (caught live by the golden path, Milestone 8 #5)."""
+
+    def test_split_requirement_files_are_subsets_of_full(self):
+        root = Path(__file__).resolve().parents[2]
+        full = _requirement_lines(root / "requirements.txt")
+        for name in ("requirements-api.txt", "requirements-ui.txt"):
+            subset = _requirement_lines(root / name)
+            self.assertTrue(subset <= full, f"{name} not subset: {sorted(subset - full)}")
+
+
 class ComposeParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

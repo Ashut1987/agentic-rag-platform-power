@@ -17,6 +17,7 @@ langchain-core>=1.9.0,<2
 langgraph>=1.2.25,<2
 langchain-openai>=1.8.6,<2
 langchain-text-splitters>=1.2.0,<2
+croniter>=7.0.0,<8
 
 # Observability (distributed tracing)
 opentelemetry-api>=1.46,<2

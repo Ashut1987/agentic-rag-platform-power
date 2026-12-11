@@ -1,6 +1,6 @@
 # Milestone 8 — Master Dispatcher (Multi-Agent Phase B)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#3 merged in PRs #28–#30, #4 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#4 merged in PRs #28–#31, #5 implemented on its branch)
 - Baseline: `main` @ `990e2fd` (M7 merged; 234 unit tests green; ~8.6/10)
 - Target: the job worker becomes a **master dispatcher** — it routes work by
   task + tenant stake, enforces per-job budgets/deadlines, dead-letters
@@ -132,6 +132,16 @@
   list/add/remove`) — no new HTTP surface in M8.
 - Acceptance: fake-clock tests for due/not-due, idempotent double-poll,
   disabled schedule, backfill policy = skip missed (documented).
+- **Implemented (item #5 PR):** `storage/schedules.py` —
+  `scheduled_jobs` (name, cron, task_type, payload template JSON,
+  tenant id/slug, scopes, enabled, last/next run + last_job_id).
+  Worker poller materialises due schedules each loop with
+  idempotency key `<name>:<scheduled_for>` and CAS advancement on
+  `next_run_at` (double-fire safe across pollers); missed slots are
+  skipped (next computed from now, at most one catch-up job).
+  Admin via `agentic-rag-worker schedules list|add|remove` CLI (no
+  new HTTP surface); tenant resolved by slug at add time. Sole new
+  dependency: `croniter>=7,<8` (requirements.txt, single source).
 
 ### #6 Health alert hooks (minimal)
 - Generic detectors in the worker loop: expired-lease reclaim spikes,
