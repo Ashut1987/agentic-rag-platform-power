@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; item #1 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#2 merged in PRs #47/#48, #3a implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -131,6 +131,18 @@
   without a facade re-export. If the combined diff is too large
   for one reviewable PR, land as 3a (deployment) then 3b
   (onboarding) with the same acceptance per half.
+- **Implemented 3a (item #3 PR, deployment half):** `deployment.py`
+  (841 → ~150 lines) is now a facade re-exporting `deployment_env`
+  (153), `deployment_compose` (320), `deployment_smoke` (174), and
+  `deployment_ci` (161); `main()` CLI stays in the facade. All 23
+  top-level definitions verified byte-identical to the pre-split
+  file (AST source-segment comparison). `python -m
+  agentic_rag_platform.deployment ci-golden-path --help` verified;
+  facade identity + CLI pinned by `test_deployment_facade.py`.
+  Existing tests' mock patch targets moved to the defining
+  submodules (`deployment_smoke._http_json`,
+  `deployment_compose.run_compose`) — test wiring only, all import
+  paths unchanged. Onboarding half follows as 3b.
 
 ### #4 Re-check orjson pip-audit ignores (issue #25)
 - Temporary exact-ID ignores (`PYSEC-2026-4403..4406`) live in
