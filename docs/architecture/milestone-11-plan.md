@@ -1,19 +1,24 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **Proposed** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 also merged)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; item #1 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
   requirements generation, execution-layer correction for
   `run_worker`, cohesion splits of the two god modules behind
   import-preserving facades, the orjson audit re-check (issue #25),
-  and golden-path duration tracking.
+  and golden-path duration tracking — plus a small hardening batch
+  from independent external review (lean test path, per-request DB
+  churn/bounded caches, fail-closed legacy scopes, per-IP login
+  throttling, logging/timestamp correctness, version single-sourcing).
 - Process: **one PR per item**, suite + golden-path CI green at every
-  merge. **Behaviour-preserving only** — if an item uncovers a
-  behaviour question, it stops and becomes a separate decision, it
-  is not folded in. No new features; no new env settings without the
-  plumbing checklist in the same PR (settings → `.env.example` →
-  Compose passthrough → accelerator validation → docs).
+  merge. **Behaviour-preserving only**, except items #8/#9 whose
+  intentional fail-closed semantics changes are stated in their own
+  sections — if an item uncovers a behaviour question beyond those,
+  it stops and becomes a separate decision, it is not folded in.
+  No new features; no new env settings without the plumbing checklist
+  in the same PR (settings → `.env.example` → Compose passthrough →
+  accelerator validation → docs).
 
 ## Delivered (none yet — plan)
 
@@ -24,6 +29,11 @@
 | 3 | Split `deployment.py` / `onboarding.py` by cohesion behind facades | God-module retirement without breaking CLIs/imports | M–L |
 | 4 | Re-check orjson pip-audit ignores (issue #25) | Remove temporary ignores iff upstream fixed | S (conditional) |
 | 5 | Record golden-path duration (baseline + per-item watch) | Early warning on the ~5 min CI path vs 30 min timeout | XS |
+| 6 | Lean `[test]` extras (torch-free unit-suite installs) | Contributor ergonomics | S (after #1) |
+| 7 | Graph DB-churn fix + bounded/locked caches | Performance correctness | S |
+| 8 | Legacy job scopes fail closed (remove `{"*"}` fallback) | Security | S |
+| 9 | Login per-IP throttle + logging config + timestamp parsing | Security/reliability nits | S |
+| 10 | Version single-source + lockfile decision; diagram into repo docs | Release hygiene | S |
 
 ## Item detail
 
@@ -42,12 +52,24 @@
   emitting the surviving lines byte-stably. The committed
   `requirements-api.txt` becomes generated output; CI fails on
   drift (regenerate-and-compare), so the Docker build path
-  (`requirements-api.txt`) is unchanged.
+  (`requirements-api.txt`) is unchanged. Implementation note: the
+  denylist is `streamlit`, `sentence-transformers`, **and**
+  `langchain-huggingface` — the last rides with the torch stack
+  (its only in-repo use is a lazy import on the local-dev
+  HuggingFace embedding path), which keeps the generated
+  dependency set identical to the hand-maintained file.
 - Acceptance: generator output committed and idempotent
   (regenerate → zero diff); subset-parity test kept and passing
   (extended, not weakened); slim-image dependency set identical to
   today's (prove by diffing generated vs current file — expected
   diff is header/comments only).
+- **Implemented (item #1 PR):** `scripts/generate_requirements_api.py`
+  (`--check` drift mode) + regenerated `requirements-api.txt`
+  (dependency lines byte-identical set; diff is header/generated
+  notice plus the `# Job scheduler` section comment restored from
+  source). Drift guard: `test_requirements_api_matches_generator`
+  in `test_deployment_config.py` alongside the kept subset-parity
+  test. Golden-path duration on this PR recorded at review/merge.
 
 ### #2 `run_worker` execution moves to the application layer
 - Today `domain/workers.py` (363 lines) defines the spec/registry
@@ -128,6 +150,52 @@
 - Acceptance: baseline above plus a post-#3 measurement recorded;
   no timeout changes in this milestone without evidence.
 
+### #6 Lean test extras (after #1)
+- Add a `[test]` extras set mirroring the torch-free API requirements plus
+  pytest/ruff, so the full unit suite runs without the torch stack;
+  default `[dev]` keeps full local-experimentation deps. CI quality job
+  switches to `[test]`.
+- Acceptance: clean-venv `[test]` install collects (no import errors) and
+  passes the suite; `[dev]` behaviour unchanged.
+
+### #7 Graph DB churn + bounded caches
+- Cache one `AppDbStore` per graph (init once) instead of constructing +
+  `init_db()` per retrieval/rerank invocation; bound and lock
+  `_tenant_services` / `_tenant_embeddings` and `api._sqlite_limiters`
+  (simple caps; values are per-tenant/per-DSN and small).
+- Acceptance: init-call-count test (once per graph), concurrent tenant
+  resolution test, eviction observationally neutral (lazy reload).
+
+### #8 Legacy job scopes fail closed (intentional behaviour change)
+- Remove the `{"*"}` fallback for jobs with empty persisted scopes in
+  `JobWorker._principal_for`: empty stays empty, so legacy rows fail
+  deterministically at scope gates instead of executing with wildcard
+  authority. Release note must state queued legacy jobs may need
+  resubmission; no silent backfill of authority.
+- Acceptance: legacy-row test (denied, handler never called); modern rows
+  unchanged; fallback removed entirely (not toggled).
+
+### #9 Login IP throttle + logging/timestamp nits (intentional where stated)
+- `/auth/login` requires both the existing per-email limit and a per-IP
+  limit (same limiter stores; IP from socket peer by default,
+  forwarded-for honoured only behind documented proxy deployment).
+- Replace import-time `_attach_request_id_filter()` mutation with logging
+  configuration at lifespan startup so later-created loggers are filtered.
+- Purge paths parse ISO timestamps instead of lexicographic comparison.
+- Acceptance: credential-stuffing simulation (many emails, one IP → 429),
+  legitimate lockout unchanged; post-startup logger carries request_id;
+  mixed-offset fixture purges correctly.
+
+### #10 Version single-source, lockfile decision, diagram into repo
+- Package version aligns with the release line (`0.3.x`); FastAPI version
+  reads package metadata (no `1.2.0` drift). Record the dependency-locking
+  decision (generated hashed lock for the Docker image vs ranges +
+  apt-upgrade-for-CVEs) with a revisit trigger.
+- Commit the architecture & I/O diagram under `docs/assets/` and embed it
+  in the README architecture section.
+- Acceptance: OpenAPI info version == package version; decision text in
+  deploy docs; README renders the diagram.
+
 ## Non-targets (unchanged discipline)
 
 - No new features and no behaviour changes (including no
@@ -175,3 +243,6 @@
    open.
 6. Golden-path duration baseline + post-split measurement recorded
    here; sustained-duration watch handed to ongoing CI hygiene.
+7. Lean `[test]` install runs the suite torch-free; no `{"*"}` fallback
+   remains outside the documented owner/admin and demo-anonymous scopes;
+   package/API versions agree; architecture diagram renders in the README.
