@@ -5,6 +5,8 @@ this test is the structural guard that fails if a settings-bearing key
 ever exists on only one side again (the Milestone 5 worker bug).
 """
 
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -65,9 +67,11 @@ def _requirement_lines(path: Path) -> set:
 
 
 class RequirementsParityTests(unittest.TestCase):
-    """requirements-api.txt / requirements-ui.txt are curated subsets of
-    requirements.txt; a dep added to only one silently ships missing
-    from an image (caught live by the golden path, Milestone 8 #5)."""
+    """requirements-api.txt (generated, Milestone 11 #1) /
+    requirements-ui.txt are subsets of requirements.txt; a dep added
+    to only one silently ships missing from an image (caught live by
+    the golden path, Milestone 8 #5). The generator drift check pins
+    the api subset to exactly requirements.txt minus its denylist."""
 
     def test_split_requirement_files_are_subsets_of_full(self):
         root = Path(__file__).resolve().parents[2]
@@ -75,6 +79,18 @@ class RequirementsParityTests(unittest.TestCase):
         for name in ("requirements-api.txt", "requirements-ui.txt"):
             subset = _requirement_lines(root / name)
             self.assertTrue(subset <= full, f"{name} not subset: {sorted(subset - full)}")
+
+    def test_requirements_api_matches_generator(self):
+        """requirements-api.txt is generated (Milestone 11 #1): drift
+        between requirements.txt and the committed subset fails here."""
+        root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(
+            [sys.executable, str(root / "scripts" / "generate_requirements_api.py"), "--check"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ComposeParityTests(unittest.TestCase):

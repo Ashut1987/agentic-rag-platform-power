@@ -147,6 +147,7 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `scripts/smoke-accelerator.ps1` | End-to-end accelerator smoke: login → tenant query → async job via worker → tenant telemetry → cross-tenant negatives |
 | `scripts/load_test.py` | Local load-check helper |
 | `scripts/fake_model_server.py` | Deterministic fake OpenAI-compatible model fixture for CI/smoke (no host llama-server) |
+| `scripts/generate_requirements_api.py` | Generates `requirements-api.txt` from `requirements.txt` (denylist: streamlit/torch stack); `--check` drift guard |
 | `scripts/start-accelerator.sh`, `scripts/smoke-accelerator.sh` | Bash wrappers over the shared Python deployment core |
 | `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, worker/pipeline/dispatcher model, overlay application pattern, topologies |
 | `examples/overlay-spike/` | Disposable reference overlay spike (fixture sources, parser+rules workers, pipeline, composition root) — contract proof, not a product |
