@@ -10,13 +10,12 @@ via `PipelineRegistry.register` (bounded registry discipline, as with
 workflows and workers).
 """
 
-import inspect
 from typing import Any, Callable, Dict, List, Optional
 
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..domain.workers import WorkerRef, WorkerRegistry, WorkerSpec
+from ..domain.workers import WorkerRef, WorkerRegistry, WorkerSpec, run_worker
 from .graph_workers import GraphWorkerInput
 
 END_NODE = "END"
@@ -136,9 +135,7 @@ def make_state_node(spec: WorkerSpec):
 
     async def node(state):
         payload = GraphWorkerInput.model_validate(state)
-        result = spec.handler(payload)
-        if inspect.isawaitable(result):
-            result = await result
+        result = await run_worker(spec, payload)
         return result.model_dump(exclude_none=True)
 
     return node
