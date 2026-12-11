@@ -1,0 +1,150 @@
+"""Importable worker conformance kit (Milestone 9 #5).
+
+Promoted from tests/unit/test_worker_conformance.py (Milestone 7 #5)
+so overlay applications import these helpers instead of copying them.
+A worker is conformant when it passes: contract shape, schema
+round-trip, timeout enforcement, retry-policy classification, budget
+class, and tenant-context propagation. Execution governance itself
+lives in `domain.workers.run_worker`.
+"""
+
+import unittest
+from types import SimpleNamespace
+from typing import Optional
+
+from pydantic import BaseModel
+
+from agentic_rag_platform.application.workers import TaskExecutionError
+from agentic_rag_platform.application.workflows import principal_var
+from agentic_rag_platform.domain.workers import (
+    BudgetClass,
+    WorkerKind,
+    WorkerSpec,
+    is_transient_error,
+    run_worker,
+)
+from agentic_rag_platform.observability.tracing import record_llm_usage, trace_span
+
+__all__ = [
+    "EchoInput",
+    "EchoOutput",
+    "assert_retry_policy",
+    "assert_schema_round_trip",
+    "assert_tenant_context",
+    "assert_timeout_enforced",
+    "assert_worker_contract",
+    "dummy_llm_spec",
+    "dummy_script_spec",
+]
+
+
+def assert_worker_contract(case: unittest.TestCase, spec: WorkerSpec) -> None:
+    case.assertIsInstance(spec, WorkerSpec)
+    case.assertEqual(spec.ref.name, spec.name)
+    case.assertIn(spec.kind, list(WorkerKind))
+    case.assertIn(spec.budget_class, list(BudgetClass))
+    case.assertGreater(spec.timeout_s, 0)
+    case.assertGreaterEqual(spec.max_retries, 0)
+    case.assertTrue(issubclass(spec.input_schema, BaseModel))
+    case.assertTrue(issubclass(spec.output_schema, BaseModel))
+    case.assertTrue(callable(spec.handler))
+
+
+async def assert_schema_round_trip(case, spec, payload):
+    case.assertIsInstance(payload, spec.input_schema)
+    # Input re-validates from its own dump; output is the declared schema.
+    case.assertIsNotNone(spec.input_schema.model_validate(payload.model_dump()))
+    result = await run_worker(spec, payload)
+    case.assertIsInstance(result, spec.output_schema)
+    case.assertIsNotNone(spec.output_schema.model_validate(result.model_dump()))
+    return result
+
+
+async def assert_timeout_enforced(case, spec_with_tiny_timeout, payload):
+    with case.assertRaises(TimeoutError):
+        await run_worker(spec_with_tiny_timeout, payload)
+
+
+def assert_retry_policy(case: unittest.TestCase) -> None:
+    case.assertTrue(is_transient_error(TimeoutError("slow")))
+    case.assertTrue(is_transient_error(ConnectionError("down")))
+
+    class HTTPStatusError(Exception):
+        pass
+
+    case.assertFalse(is_transient_error(HTTPStatusError("500")))
+    case.assertFalse(is_transient_error(ValueError("bad input")))
+    case.assertFalse(is_transient_error(TaskExecutionError("No indexed evidence.", 422)))
+
+
+async def assert_tenant_context(case, spec, payload, expected_slug):
+    token = principal_var.set(SimpleNamespace(tenant_id="tenant-1", tenant_slug=expected_slug))
+    try:
+        result = await run_worker(spec, payload)
+    finally:
+        principal_var.reset(token)
+    case.assertEqual(result.tenant_slug, expected_slug)
+    return result
+
+
+# --- Dummy workers (demonstration fixtures; no kernel changes) --------------
+
+
+class EchoInput(BaseModel):
+    text: str
+
+
+class EchoOutput(BaseModel):
+    text: str
+    tenant_slug: Optional[str] = None
+
+
+def _tenant_slug() -> Optional[str]:
+    principal = principal_var.get()
+    return getattr(principal, "tenant_slug", None) if principal is not None else None
+
+
+async def _echo_script(payload: EchoInput) -> EchoOutput:
+    return EchoOutput(text=payload.text.upper(), tenant_slug=_tenant_slug())
+
+
+async def _echo_llm(payload: EchoInput) -> EchoOutput:
+    with trace_span("llm.dummy") as span:
+        record_llm_usage(
+            span,
+            SimpleNamespace(
+                usage_metadata={"input_tokens": 3, "output_tokens": 2},
+                response_metadata={},
+            ),
+            operation="dummy",
+        )
+    return EchoOutput(text=f"llm:{payload.text}", tenant_slug=_tenant_slug())
+
+
+def dummy_script_spec(**overrides) -> WorkerSpec:
+    values = {
+        "name": "echo_script",
+        "version": "1.0.0",
+        "kind": WorkerKind.SCRIPT,
+        "input_schema": EchoInput,
+        "output_schema": EchoOutput,
+        "handler": _echo_script,
+        "tenant_scoped": True,
+    }
+    values.update(overrides)
+    return WorkerSpec(**values)
+
+
+def dummy_llm_spec(**overrides) -> WorkerSpec:
+    values = {
+        "name": "echo_llm",
+        "version": "1.0.0",
+        "kind": WorkerKind.LLM,
+        "input_schema": EchoInput,
+        "output_schema": EchoOutput,
+        "handler": _echo_llm,
+        "budget_class": BudgetClass.LLM_CALLS,
+        "tenant_scoped": True,
+    }
+    values.update(overrides)
+    return WorkerSpec(**values)

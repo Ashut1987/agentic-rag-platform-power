@@ -274,7 +274,10 @@ Shipped in this repository today:
   cited, profile-driven retrieval, plus the legacy `/api/v1/query`.
   Workflows are composed from registered, versioned workers and
   pipelines (code-reviewed composition only — no dynamic loading) with
-  per-worker timeout/retry governance and span/token attribution.
+  per-worker timeout/retry governance and span/token attribution. The
+  kernel worker library (intake guard, query planner, deterministic
+  verifiers, staged ingestion framework) ships as the same contracts,
+  with an importable conformance kit in `tests/conformance/`.
   Critics bind a JSON-schema response format with one bounded plain
   retry; malformed-after-retry returns `critic_passed=null` with a
   visible warning instead of a false rejection.

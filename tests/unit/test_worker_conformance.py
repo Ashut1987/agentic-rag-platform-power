@@ -1,33 +1,20 @@
-"""Worker conformance kit (Milestone 7 #5).
+"""Worker conformance kit tests (Milestone 7 #5, promoted in M9 #5).
 
-Reusable contract checks other applications can copy: the `assert_*`
-helpers below are self-contained (imports at the top of this file) and
-are demonstrated on dummy script/llm workers defined here — no kernel
-code was touched to register them. A new worker is conformant when it
-passes: contract shape, schema round-trip, timeout enforcement,
-retry-policy classification, budget class, and tenant-context
-propagation. Execution governance itself lives in
-`domain.workers.run_worker` (see test_worker_governance.py).
+The reusable helpers now live in the importable
+`tests.conformance.workers` package; this file consumes them on the
+dummy workers and proves an external-style worker+pipeline can be
+registered, compiled, and run with no kernel changes.
 """
 
 import asyncio
 import unittest
-from types import SimpleNamespace
-from typing import Optional
 
-from pydantic import BaseModel
-
-from agentic_rag_platform.application.workers import TaskExecutionError
-from agentic_rag_platform.application.workflows import principal_var
 from agentic_rag_platform.domain.workers import (
     BudgetClass,
     WorkerKind,
     WorkerRegistry,
     WorkerSpec,
-    is_transient_error,
-    run_worker,
 )
-from agentic_rag_platform.observability.tracing import record_llm_usage, trace_span
 from agentic_rag_platform.retrieval.graph import GraphState
 from agentic_rag_platform.retrieval.graph_workers import (
     GraphWorkerInput,
@@ -39,124 +26,22 @@ from agentic_rag_platform.retrieval.pipeline import (
     PipelineSpec,
     compile_pipeline,
 )
-
-# --- Copyable conformance helpers -------------------------------------------
-
-
-def assert_worker_contract(case: unittest.TestCase, spec: WorkerSpec) -> None:
-    case.assertIsInstance(spec, WorkerSpec)
-    case.assertEqual(spec.ref.name, spec.name)
-    case.assertIn(spec.kind, list(WorkerKind))
-    case.assertIn(spec.budget_class, list(BudgetClass))
-    case.assertGreater(spec.timeout_s, 0)
-    case.assertGreaterEqual(spec.max_retries, 0)
-    case.assertTrue(issubclass(spec.input_schema, BaseModel))
-    case.assertTrue(issubclass(spec.output_schema, BaseModel))
-    case.assertTrue(callable(spec.handler))
-
-
-async def assert_schema_round_trip(case, spec, payload):
-    case.assertIsInstance(payload, spec.input_schema)
-    # Input re-validates from its own dump; output is the declared schema.
-    case.assertIsNotNone(spec.input_schema.model_validate(payload.model_dump()))
-    result = await run_worker(spec, payload)
-    case.assertIsInstance(result, spec.output_schema)
-    case.assertIsNotNone(spec.output_schema.model_validate(result.model_dump()))
-    return result
-
-
-async def assert_timeout_enforced(case, spec_with_tiny_timeout, payload):
-    with case.assertRaises(TimeoutError):
-        await run_worker(spec_with_tiny_timeout, payload)
-
-
-def assert_retry_policy(case: unittest.TestCase) -> None:
-    case.assertTrue(is_transient_error(TimeoutError("slow")))
-    case.assertTrue(is_transient_error(ConnectionError("down")))
-
-    class HTTPStatusError(Exception):
-        pass
-
-    case.assertFalse(is_transient_error(HTTPStatusError("500")))
-    case.assertFalse(is_transient_error(ValueError("bad input")))
-    case.assertFalse(is_transient_error(TaskExecutionError("No indexed evidence.", 422)))
-
-
-async def assert_tenant_context(case, spec, payload, expected_slug):
-    token = principal_var.set(SimpleNamespace(tenant_id="tenant-1", tenant_slug=expected_slug))
-    try:
-        result = await run_worker(spec, payload)
-    finally:
-        principal_var.reset(token)
-    case.assertEqual(result.tenant_slug, expected_slug)
-    return result
-
-
-# --- Dummy workers (defined here only; no kernel changes) --------------------
-
-
-class EchoInput(BaseModel):
-    text: str
-
-
-class EchoOutput(BaseModel):
-    text: str
-    tenant_slug: Optional[str] = None
-
-
-async def _echo_script(payload: EchoInput) -> EchoOutput:
-    principal = principal_var.get()
-    slug = getattr(principal, "tenant_slug", None) if principal is not None else None
-    return EchoOutput(text=payload.text.upper(), tenant_slug=slug)
-
-
-async def _echo_llm(payload: EchoInput) -> EchoOutput:
-    with trace_span("llm.dummy") as span:
-        record_llm_usage(
-            span,
-            SimpleNamespace(
-                usage_metadata={"input_tokens": 3, "output_tokens": 2},
-                response_metadata={},
-            ),
-            operation="dummy",
-        )
-    principal = principal_var.get()
-    slug = getattr(principal, "tenant_slug", None) if principal is not None else None
-    return EchoOutput(text=f"llm:{payload.text}", tenant_slug=slug)
-
-
-def _dummy_script_spec(**overrides) -> WorkerSpec:
-    values = {
-        "name": "echo_script",
-        "version": "1.0.0",
-        "kind": WorkerKind.SCRIPT,
-        "input_schema": EchoInput,
-        "output_schema": EchoOutput,
-        "handler": _echo_script,
-        "tenant_scoped": True,
-    }
-    values.update(overrides)
-    return WorkerSpec(**values)
-
-
-def _dummy_llm_spec(**overrides) -> WorkerSpec:
-    values = {
-        "name": "echo_llm",
-        "version": "1.0.0",
-        "kind": WorkerKind.LLM,
-        "input_schema": EchoInput,
-        "output_schema": EchoOutput,
-        "handler": _echo_llm,
-        "budget_class": BudgetClass.LLM_CALLS,
-        "tenant_scoped": True,
-    }
-    values.update(overrides)
-    return WorkerSpec(**values)
+from tests.conformance.workers import (
+    EchoInput,
+    EchoOutput,
+    assert_retry_policy,
+    assert_schema_round_trip,
+    assert_tenant_context,
+    assert_timeout_enforced,
+    assert_worker_contract,
+    dummy_llm_spec,
+    dummy_script_spec,
+)
 
 
 class WorkerConformanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_script_worker_passes_conformance(self):
-        spec = _dummy_script_spec()
+        spec = dummy_script_spec()
         assert_worker_contract(self, spec)
         result = await assert_schema_round_trip(self, spec, EchoInput(text="hello"))
         self.assertEqual(result.text, "HELLO")
@@ -164,7 +49,7 @@ class WorkerConformanceTests(unittest.IsolatedAsyncioTestCase):
         await assert_tenant_context(self, spec, EchoInput(text="hi"), "acme")
 
     async def test_llm_worker_passes_conformance(self):
-        spec = _dummy_llm_spec()
+        spec = dummy_llm_spec()
         assert_worker_contract(self, spec)
         result = await assert_schema_round_trip(self, spec, EchoInput(text="hello"))
         self.assertEqual(result.text, "llm:hello")
@@ -176,7 +61,7 @@ class WorkerConformanceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.2)
             return EchoOutput(text="late")
 
-        spec = _dummy_script_spec(name="echo_slow", handler=slow, timeout_s=0.01)
+        spec = dummy_script_spec(name="echo_slow", handler=slow, timeout_s=0.01)
         await assert_timeout_enforced(self, spec, EchoInput(text="x"))
 
     def test_retry_policy_classification(self):

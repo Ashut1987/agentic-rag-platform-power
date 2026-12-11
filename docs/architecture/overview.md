@@ -161,9 +161,10 @@ loading or YAML-defined behaviour.
   bounded retries for timeout/connection-class failures only
   (validation/evidence failures never retry), and a `worker.<name>`
   span carrying duration, outcome, attempts, and per-worker token
-  delta. A conformance kit (`tests/unit/test_worker_conformance.py`)
-  demonstrates registering a new worker/pipeline in tests following
-  only these contracts.
+  delta. A conformance kit (`tests/conformance/`, consumed by
+  `tests/unit/test_worker_conformance.py`) demonstrates registering
+  a new worker/pipeline in tests following only these contracts;
+  overlay applications import it instead of copying the helpers.
 
 ## Master dispatcher (Milestone 8)
 

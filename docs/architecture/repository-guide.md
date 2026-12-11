@@ -108,7 +108,8 @@ autonomous agent.
 | `tests/unit/test_verifiers.py` | Verifier workers: source-key normalization, verdict-shape checks, citation consistency |
 | `tests/unit/test_ingestion_framework.py` | Staged ingestion workers (load/chunk/embed/upsert/activate), substitution seam, end-to-end composition with fakes |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
-| `tests/unit/test_worker_conformance.py` | Copyable worker conformance kit (contract, schema round-trip, timeout, retry policy, budget class, tenant context) on dummy workers |
+| `tests/conformance/` | Importable worker conformance package (`assert_*` helpers + dummy specs) for overlay applications |
+| `tests/unit/test_worker_conformance.py` | Conformance-kit consumer tests on dummy workers + external-style worker/pipeline proof |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
 | `tests/unit/test_dispatcher.py` | Stake routing resolution, fail-closed unknown presets, worker claim-time routing to dummy pipelines |
 | `tests/unit/test_job_budgets.py` | Per-job budget resolution/checks, mid-pipeline exhaustion, worker deadline failures, preset defaults |

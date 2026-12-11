@@ -1,6 +1,6 @@
 # Milestone 9 — Kernel Worker Library (Multi-Agent Phase C)
 
-- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; items #1–#3 merged in PRs #35–#37, #4 implemented on its branch)
+- Status: **Implemented** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; items #1–#4 merged in PRs #35–#38, #5 implemented on its branch — complete on merge)
 - Baseline: `main` @ `217b100` (M8 merged; 282 unit tests green)
 - Target: the reusable, deterministic **kernel worker library** —
   intake guard, query planner, verifier utilities, and a staged
@@ -105,6 +105,14 @@
   the M7 #5 review; landed ahead of Phase D so overlay repos import
   rather than copy). Docs truth pass for the library surface;
   claims additions limited to shipped kernel workers.
+- **Implemented (item #5 PR):** helpers promoted to
+  `tests/conformance/` (importable package: `assert_*` helpers +
+  dummy specs, consumed by `test_worker_conformance.py` which keeps
+  the external-style worker+pipeline proof); docs truth pass
+  (overview conformance pointer, repository-guide rows, README
+  kernel-library scope sentence); claims additions limited to the
+  shipped kernel library (intake guard, query planner, verifiers,
+  staged ingestion framework, conformance kit).
 
 ## Non-targets (unchanged discipline)
 
@@ -130,12 +138,30 @@
   deployment/onboarding split and execution-layering note from
   Milestones 6–8 remain carried follow-ups, untouched here.)
 
+## Follow-ups (tracked, non-blocking)
+
+- **Conformance packaging decision (due at Phase D start, before the
+  first overlay worker lands):** `tests/conformance/` is not shipped
+  in the wheel (`packages.find where = ["src"]` verified), so an
+  overlay repo importing the kernel package still cannot import the
+  kit. Decide: ship `agentic_rag_platform/conformance.py` inside the
+  package vs overlay repos copying `tests/conformance/`. In-repo
+  promotion (this milestone #5) is done as planned either way.
+- **Ingestion `asyncio.run` boundary:** `ingest()` is a sync CLI entry
+  point; any future async ingest endpoint must call it via a
+  threadpool (comment added at the call site in #5 review fix).
+
 ## Exit criteria
 
 1. All five items merged as separate PRs; suite + golden-path CI green.
+   _(#1–#4 merged in PRs #35–#38, each 10/10 CI incl. golden path;
+   #5 on its branch.)_
 2. Each kernel worker is exercised by an existing workflow (no
    dead abstractions), with substitution proven by tests.
+   _(Intake guard at claim, planner in graph nodes, verifiers in
+   handlers, ingestion stages in the service — all substitution-tested.)_
 3. Ingestion runs through the staged worker composition with
    identical namespace/profile behaviour in the golden path.
+   _(Proven live in CI golden path since #4.)_
 4. Docs/claims accurate; freeze lifts for Milestone 10 (Phase D
-   overlay) planning.
+   overlay) planning. _(Done in #5; freeze lifts on #5 merge.)_
