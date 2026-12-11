@@ -1,0 +1,95 @@
+# Milestone 10 — First Overlay Application (Multi-Agent Phase D)
+
+- Status: **Proposed** (created 2026-12-11, after Milestone 9 merged in PRs #35–#39)
+- Baseline: `main` @ `8689e4b` (M9 merged; 312 unit tests green at M9 close)
+- Target: prove the bootstrap claim end to end — a real application built
+  entirely as an **overlay** on the kernel contracts (workers, pipelines,
+  dispatcher, ingestion framework), with zero kernel forks. The overlay
+  itself lives in its own repository; this milestone delivers the small
+  generic kernel surface it needs plus an in-repo reference spike that
+  proves the pattern before the real overlay build starts.
+- Process: **one PR per item**, suite + golden-path CI green at every merge.
+
+## Delivered (none yet — plan)
+
+| # | Item | Gain | Effort |
+|---|---|---|---|
+| 1 | Conformance packaging decision + shipped helpers | Adoptability | S |
+| 2 | Source registry contract (`SourceSpec` + loader) in the ingestion framework | Overlay enablement | S–M |
+| 3 | Reference overlay spike (in-repo fixture app, end to end) | Proof of generalisation | M |
+| 4 | Docs/claims close-out | Consulting readiness | S |
+
+## Item detail
+
+### #1 Conformance packaging (decision first, then code)
+- Decision: ship the `assert_*` helpers **inside the kernel package**
+  (`agentic_rag_platform/conformance.py`, re-exported from
+  `tests/conformance/`) so overlay repos import them from the installed
+  wheel instead of copying test files. Alternative (vendor-copy) rejected:
+  it forks the contract tests on day one.
+- Acceptance: helpers importable from an installed wheel in a clean venv;
+  existing kit tests consume the shipped module; no test behaviour change.
+- **Implemented (item #1 PR):** decision taken — ship in-package.
+  `src/agentic_rag_platform/conformance.py` is now the canonical home
+  (public `assert_*` helpers + dummy specs as a versioned compatibility
+  surface); `tests/conformance/workers.py` is a thin re-export shim so
+  in-repo consumers keep their import path. Verified: wheel build
+  contains `agentic_rag_platform/conformance.py`, a clean-venv install
+  imports it and passes a dummy-spec contract check, and the existing
+  kit tests run unchanged against the shipped module.
+
+### #2 Source registry contract
+- `SourceSpec` in the ingestion package: name, listing URLs, parser
+  identifier, schedule, doc types, enabled flag — validated, secret-free.
+- Loader reads the overlay's sources file; the M8 scheduler consumes
+  enabled entries to materialise ingestion jobs (idempotent per fire, as
+  shipped). Site-specific parsing stays in overlay workers.
+- Acceptance: loader unit tests (valid/invalid/duplicate sources, disabled
+  entries never schedule); scheduler integration test with a fixture source.
+
+### #3 Reference overlay spike (in-repo, disposable)
+- A fixture overlay under `examples/overlay-spike/`: two tiny fixture
+  sources (local files standing in for remote listings), one custom parser
+  worker, one rules worker, composed into a pipeline via the kernel
+  registries, run through dispatcher + ingestion + evaluation.
+- Purpose is contract proof, not a product: if the spike needs a kernel
+  edit, that edit is the milestone's real work and lands as its own PR.
+- Acceptance: spike runs end to end in CI (fake model, fixture corpus);
+  kernel diff for app behaviour = zero outside items #1–#2.
+
+### #4 Docs/claims close-out
+- Overview/repository-guide: overlay application pattern section (how an
+  external repo registers workers/pipelines/sources, conformance import).
+- Claims register: approved addition limited to "overlay applications
+  compose kernel workers/pipelines without kernel edits, demonstrated by
+  the reference spike"; still non-claims: multi-host scale, tool
+  brokering, dynamic loading.
+- Client onboarding input form (client-facing pack, kept outside this
+  repo): regenerate its copy when items #1–#2 change the conformance
+  import path or source-registry field names, so the form's Stage 2
+  destinations G1/G11 never point at superseded contracts.
+
+## Non-targets (unchanged discipline)
+
+- The real overlay application build itself (its own repo, its own plan;
+  Phase 0 document/legal/data work proceeds there in parallel).
+- UI template (Phase E), tool registry/credential brokering, LLM routing.
+- New env settings without the plumbing checklist in the same PR.
+
+## Risks and guards
+
+- **Spike != product:** the fixture overlay must stay small; anything only
+  the real overlay needs is built there, using kernel contracts — if the
+  kernel lacks a contract, it is added generically (item scope), never
+  app-shaped.
+- **Packaging decision irreversibility:** once shipped in the wheel, the
+  conformance module's API is a compatibility surface — keep it minimal
+  (the current `assert_*` set) and versioned with the package.
+
+## Exit criteria
+
+1. All four items merged separately; suite + golden-path CI green.
+2. Reference spike runs in CI against the unmodified kernel contracts.
+3. Conformance helpers importable from the installed wheel.
+4. Freeze lifts for the overlay application build (external repo) and
+   Milestone 11 (Phase E UI template) planning.
