@@ -246,35 +246,39 @@ def render_monitoring_dashboard() -> None:
         st.info("No recent requests.")
 
 
-def render_feedback_controls() -> None:
-    # Every unrated assistant answer can be rated, not just the latest (L2).
-    for chat in st.session_state.chat_history:
-        request_id = chat.get("request_id")
-        if chat.get("role") != "assistant" or not request_id or chat.get("rating"):
-            continue
+def render_feedback_for(chat: dict) -> None:
+    """Render rating controls for one assistant answer, in place.
 
-        st.caption("Was this answer helpful?")
-        helpful, not_helpful = st.columns(2)
-        rating = None
-        if helpful.button("👍 Helpful", key=f"rating_up_{request_id}"):
-            rating = "up"
-        elif not_helpful.button("👎 Not helpful", key=f"rating_down_{request_id}"):
-            rating = "down"
+    Called inside that answer's chat bubble (history loop and live
+    turn) so each prompt stays attached to its own answer; every
+    unrated assistant answer can be rated, not just the latest (L2).
+    """
+    request_id = chat.get("request_id")
+    if chat.get("role") != "assistant" or not request_id or chat.get("rating"):
+        return
 
-        if rating:
-            try:
-                with httpx.Client(trust_env=False, proxy=None) as client:
-                    response = client.post(
-                        f"{MONITORING_API_URL}/ratings",
-                        json={"request_id": request_id, "rating": rating},
-                        headers=_monitoring_headers(),
-                        timeout=10.0,
-                    )
-                response.raise_for_status()
-                chat["rating"] = rating
-                st.rerun()
-            except httpx.HTTPError:
-                st.error("Could not save your rating. Please try again.")
+    st.caption("Was this answer helpful?")
+    helpful, not_helpful = st.columns(2)
+    rating = None
+    if helpful.button("👍 Helpful", key=f"rating_up_{request_id}"):
+        rating = "up"
+    elif not_helpful.button("👎 Not helpful", key=f"rating_down_{request_id}"):
+        rating = "down"
+
+    if rating:
+        try:
+            with httpx.Client(trust_env=False, proxy=None) as client:
+                response = client.post(
+                    f"{MONITORING_API_URL}/ratings",
+                    json={"request_id": request_id, "rating": rating},
+                    headers=_monitoring_headers(),
+                    timeout=10.0,
+                )
+            response.raise_for_status()
+            chat["rating"] = rating
+            st.rerun()
+        except httpx.HTTPError:
+            st.error("Could not save your rating. Please try again.")
 
 
 if not _ensure_authenticated():
@@ -299,6 +303,13 @@ if "chat_history" not in st.session_state:
 for chat in st.session_state.chat_history:
     with st.chat_message(chat["role"]):
         st.write(chat["text"])
+        if chat.get("role") == "assistant" and chat.get("sources"):
+            with st.expander("Sources used"):
+                for source in chat["sources"]:
+                    st.write(
+                        f"- {source['title']} ({source['source']}, chunk {source['chunk_index']})"
+                    )
+        render_feedback_for(chat)
 
 # Target prompt workspace text collection bar
 user_prompt = st.chat_input(UI_CHAT_PLACEHOLDER)
@@ -326,13 +337,13 @@ if user_prompt:
                     request_id = response.headers.get("X-Request-ID")
 
                     st.write(answer_text)
-                    st.session_state.chat_history.append(
-                        {
-                            "role": "assistant",
-                            "text": answer_text,
-                            "request_id": request_id,
-                        }
-                    )
+                    entry = {
+                        "role": "assistant",
+                        "text": answer_text,
+                        "request_id": request_id,
+                        "sources": payload.get("sources") or [],
+                    }
+                    st.session_state.chat_history.append(entry)
 
                     if payload.get("sources"):
                         with st.expander("Sources used"):
@@ -341,6 +352,7 @@ if user_prompt:
                                     f"- {source['title']} "
                                     f"({source['source']}, chunk {source['chunk_index']})"
                                 )
+                    render_feedback_for(entry)
                 elif (
                     response.status_code == 401
                     and st.session_state.get("access_token")
@@ -358,5 +370,3 @@ if user_prompt:
                 st.error("The request timed out. Please try again.")
             except httpx.HTTPError:
                 st.error("Could not reach the assistant API. Check that it is running and retry.")
-
-render_feedback_controls()
