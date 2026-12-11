@@ -53,7 +53,8 @@ on the repository root being on `sys.path`.
 | `retrieval/pipeline.py` | PipelineSpec/registry and the LangGraph compiler; compiled default pipelines + named route predicates |
 | `retrieval/query_planner.py` | Deterministic query-planning utilities (intent sub-query formation, rewrite evidence-gap fallback) |
 | `retrieval/embeddings.py` | Lazy embedding wrapper used by the graph |
-| `ingestion/service.py` | TXT/PDF/DOCX loading, chunking, embedding, staged upsert, namespace activation |
+| `ingestion/service.py` | Ingest entry point: resolves tenant context, then composes the staged workers; re-exports load/vector helpers |
+| `ingestion/framework.py` | Staged ingestion workers (load → chunk → embed → upsert → activate) and their DTOs |
 | `ingestion/chunkers.py` | Token-aware recursive chunker implementations |
 | `auth/store.py` | App DB schema: tenants (incl. Milestone 8 stake columns), users, memberships, closed role enum + role→scope mapping, API keys, refresh sessions, tenant profiles/corpus |
 | `auth/service.py` | Principal resolution for disabled/local/OIDC/API-key modes; role-derived scopes |
@@ -105,6 +106,7 @@ autonomous agent.
 | `tests/unit/test_pipeline.py` | PipelineSpec validation, compile-time failures, compiled routing equivalence (valid/retry/reject, retrieval-only) |
 | `tests/unit/test_query_planner.py` | Query-planner pure functions, planner worker registration, graph-node composition (intent/rewrite fallback) |
 | `tests/unit/test_verifiers.py` | Verifier workers: source-key normalization, verdict-shape checks, citation consistency |
+| `tests/unit/test_ingestion_framework.py` | Staged ingestion workers (load/chunk/embed/upsert/activate), substitution seam, end-to-end composition with fakes |
 | `tests/unit/test_worker_governance.py` | Per-worker timeout/retry policy, span + token-delta attribution, TaskExecutionError mapping, graph timeout propagation |
 | `tests/unit/test_worker_conformance.py` | Copyable worker conformance kit (contract, schema round-trip, timeout, retry policy, budget class, tenant context) on dummy workers |
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
