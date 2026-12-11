@@ -61,6 +61,10 @@ class StakeProfile(BaseModel):
     rate_limit_per_minute: Optional[int] = Field(default=None, ge=0)
     rate_limit_store: Optional[Literal["memory", "sqlite", "postgres"]] = None
     tenant_daily_token_cap: Optional[int] = Field(default=None, ge=0)
+    # Per-job budgets (Milestone 8 #3): 0/unset = unlimited.
+    job_deadline_seconds: Optional[int] = Field(default=None, ge=0)
+    job_token_budget: Optional[int] = Field(default=None, ge=0)
+    job_max_llm_calls: Optional[int] = Field(default=None, ge=0)
     job_payload_retention_days: Optional[int] = Field(default=None, ge=0)
     oidc_require_email_verified: Optional[bool] = None
     # Selection only: which registered retrieval profile to run. Dials
@@ -102,6 +106,9 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
         "rate_limit_per_minute": 120,
         "rate_limit_store": "postgres",
         "tenant_daily_token_cap": 0,  # nosec B105
+        "job_deadline_seconds": 0,
+        "job_token_budget": 0,
+        "job_max_llm_calls": 0,
         "job_payload_retention_days": 7,
         "oidc_require_email_verified": False,
     },
@@ -112,6 +119,9 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
         "rate_limit_per_minute": 120,
         "rate_limit_store": "postgres",
         "tenant_daily_token_cap": 1000000,  # nosec B105
+        "job_deadline_seconds": 900,
+        "job_token_budget": 200000,
+        "job_max_llm_calls": 100,
         "job_payload_retention_days": 30,
         "oidc_require_email_verified": True,
     },
@@ -127,6 +137,9 @@ _ENV_NAMES = {
     "rate_limit_per_minute": "RATE_LIMIT_PER_MINUTE",
     "rate_limit_store": "RATE_LIMIT_STORE",
     "tenant_daily_token_cap": "TENANT_DAILY_TOKEN_CAP",  # nosec B105
+    "job_deadline_seconds": "JOB_DEADLINE_SECONDS",
+    "job_token_budget": "JOB_TOKEN_BUDGET",
+    "job_max_llm_calls": "JOB_MAX_LLM_CALLS",
     "job_payload_retention_days": "JOB_PAYLOAD_RETENTION_DAYS",
     "oidc_require_email_verified": "OIDC_REQUIRE_EMAIL_VERIFIED",
     "retrieval_profile": "RETRIEVAL_PROFILE",
@@ -176,6 +189,9 @@ def apply_stake_profile(settings: PlatformSettings, stake: StakeProfile) -> Plat
         "rate_limit_per_minute": "rate_limit_requests_per_minute",
         "rate_limit_store": "rate_limit_store",
         "tenant_daily_token_cap": "tenant_daily_token_cap",  # nosec B105
+        "job_deadline_seconds": "job_deadline_seconds",
+        "job_token_budget": "job_token_budget",
+        "job_max_llm_calls": "job_max_llm_calls",
         "job_payload_retention_days": "job_payload_retention_days",
         "oidc_require_email_verified": "oidc_require_email_verified",
         "retrieval_profile": "retrieval_profile",

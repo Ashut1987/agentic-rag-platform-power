@@ -15,6 +15,7 @@ import logging
 import time
 import uuid
 from contextlib import suppress
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
 from dotenv import load_dotenv
@@ -31,6 +32,7 @@ from ..auth.service import Principal
 from ..auth.store import AppDbStore
 from ..config import load_settings
 from ..domain.tasks import RetrieveAnswerResult, TaskRequest, TaskResponse
+from ..domain.workers import reset_current_budget, resolve_job_budget, set_current_budget
 from ..observability.tracing import _llm_usage_var, get_llm_usage, reset_llm_usage
 from ..retrieval.graph import GraphState, ProductionAgentGraph, _trace_node
 from ..retrieval.pipeline import (
@@ -40,6 +42,7 @@ from ..retrieval.pipeline import (
     default_predicates,
     default_retrieval_pipeline,
 )
+from ..stake_profile import PRESET_NAMES, preset_values
 from ..storage.jobs import JobRecord, JobStore
 from ..storage.request_metrics import (
     check_tenant_token_budget,
@@ -129,6 +132,9 @@ class JobWorker:
         telemetry_path: Any = None,
         token_cap: int = 0,
         app_db_path: Any = None,
+        job_deadline_seconds: int = 0,
+        job_token_budget: int = 0,
+        job_max_llm_calls: int = 0,
         dispatcher: Optional[Dispatcher] = None,
         route_executor: Optional[
             Callable[
@@ -146,6 +152,9 @@ class JobWorker:
         self.telemetry_path = telemetry_path
         self.token_cap = token_cap
         self.app_db_path = app_db_path
+        self.job_deadline_seconds = job_deadline_seconds
+        self.job_token_budget = job_token_budget
+        self.job_max_llm_calls = job_max_llm_calls
         self.dispatcher = dispatcher
         self.route_executor = route_executor
         self._last_purge_at = 0.0
@@ -167,6 +176,33 @@ class JobWorker:
             )
             return None
         return tenant.stake_profile if tenant else None
+
+    def _preset_budget_values(self, stake: Optional[str]) -> dict:
+        if stake is not None and stake in PRESET_NAMES:
+            return preset_values(stake)
+        return {}
+
+    def _budget_configured(self, stake: Optional[str] = None) -> bool:
+        if self.job_deadline_seconds or self.job_token_budget or self.job_max_llm_calls:
+            return True
+        preset = self._preset_budget_values(stake)
+        return any(
+            preset.get(key)
+            for key in ("job_deadline_seconds", "job_token_budget", "job_max_llm_calls")
+        )
+
+    def _budget_for(self, job: JobRecord, stake: Optional[str]):
+        preset = self._preset_budget_values(stake)
+        try:
+            created_at = datetime.fromisoformat(job.created_at) if job.created_at else None
+        except ValueError:
+            created_at = None
+        return resolve_job_budget(
+            created_at=created_at,
+            deadline_seconds=preset.get("job_deadline_seconds") or self.job_deadline_seconds,
+            token_budget=preset.get("job_token_budget") or self.job_token_budget,
+            max_llm_calls=preset.get("job_max_llm_calls") or self.job_max_llm_calls,
+        )
 
     def _principal_for(self, job: JobRecord) -> Optional[Principal]:
         if not job.tenant_id:
@@ -219,28 +255,42 @@ class JobWorker:
         started_at = time.perf_counter()
         status_code = 200
         response = None
+        budget_token = None
         try:
             from pydantic import TypeAdapter
 
             request = TypeAdapter(TaskRequest).validate_python(job.payload)
             if self.token_cap > 0 and job.tenant_id:
-                budget = await asyncio.to_thread(
+                cap_check = await asyncio.to_thread(
                     check_tenant_token_budget, job.tenant_id, self.token_cap, self.telemetry_path
                 )
-                if not budget["allowed"]:
+                if not cap_check["allowed"]:
                     raise TaskExecutionError(
                         "Daily token budget exceeded for this tenant.", status_code=429
                     )
             principal = self._principal_for(job)
             response = None
-            if self.dispatcher is not None:
+            stake = None
+            if (
+                self.dispatcher is not None
+                or self._budget_configured()
+                or self.app_db_path is not None
+            ):
                 stake = await asyncio.to_thread(self._stake_for, job)
+            if self.dispatcher is not None:
                 try:
                     decision = self.dispatcher.resolve(request.task_type, stake)
                 except DispatcherError as error:
                     raise TaskExecutionError(str(error), status_code=422) from error
                 if self.route_executor is not None:
                     response = await self.route_executor(decision, request, principal)
+            if self._budget_configured(stake):
+                budget = self._budget_for(job, stake)
+                if budget.deadline is not None and datetime.now(timezone.utc) > budget.deadline:
+                    raise TaskExecutionError(
+                        "Job deadline exceeded before execution.", status_code=429
+                    )
+                budget_token = set_current_budget(budget)
             if response is None:
                 response = await self.registry.execute(request, principal=principal)
             result = response.model_dump(mode="json")
@@ -299,6 +349,8 @@ class JobWorker:
                     "Job telemetry recording failed (%s).", type(telemetry_error).__name__
                 )
             _llm_usage_var.reset(usage_token)
+            if budget_token is not None:
+                reset_current_budget(budget_token)
         return True
 
     async def run_forever(self) -> None:
@@ -336,6 +388,9 @@ def main() -> None:
         payload_retention_days=getattr(settings, "job_payload_retention_days", 7),
         telemetry_path=settings.telemetry_db_file,
         token_cap=getattr(settings, "tenant_daily_token_cap", 0),
+        job_deadline_seconds=getattr(settings, "job_deadline_seconds", 0),
+        job_token_budget=getattr(settings, "job_token_budget", 0),
+        job_max_llm_calls=getattr(settings, "job_max_llm_calls", 0),
         app_db_path=settings.app_db_file,
         dispatcher=Dispatcher(),
         route_executor=_build_route_executor(graph, pipelines, registry),

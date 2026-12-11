@@ -25,6 +25,7 @@ from ..domain.tasks import (
 )
 from ..domain.workers import (
     BudgetClass,
+    BudgetExceededError,
     WorkerKind,
     WorkerRegistry,
     WorkerSpec,
@@ -382,6 +383,8 @@ async def execute_worker(
         )
     try:
         return await run_worker(spec, payload)
+    except BudgetExceededError as error:
+        raise TaskExecutionError(str(error), status_code=429) from error
     except TaskExecutionError:
         raise
     except TimeoutError as error:
