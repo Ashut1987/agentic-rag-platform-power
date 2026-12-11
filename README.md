@@ -1,13 +1,112 @@
-# Agentic RAG Platform
+# Agentic RAG Bootstrap Accelerator
 
-An API-first document assistant with a bounded workflow registry. The initial
-workflows support retrieval-grounded answers, structured extraction, and
-document comparison. They reuse one configured local OpenAI-compatible model
-endpoint and execute sequentially; they do not load a separate model per agent.
+AI-powered enterprise applications with operational excellence. Agentic RAG
+kernel inside — automation, analytics, documents and audit, executed under
+governance. **RAG, fine-tune or neither? Measured first. Cited always.**
 
 > **License:** © 2026 Ashutosh Tiwari. All rights reserved — see
 > [NOTICE](./NOTICE). Viewing for evaluation is welcome; reuse requires
 > written permission.
+
+## What it is
+
+A governed bootstrap platform for building intelligent enterprise
+applications: organisation-defined tasks spanning automation, computation,
+analytics, compliance audit and document intelligence, assembled from
+versioned workers behind a deterministic orchestrator. Requests arrive by
+UI, API payload or schedule; workers use code, models, LLMs or tools only
+where the task actually needs them — deterministic computation stays code,
+language stays with models, numbers computed by scripts are narrated by
+LLMs, never invented by them.
+
+Every engagement starts with a measured adaptation assessment — prompt
+engineering vs RAG vs fine-tuning spike on your tasks, scored on one golden
+set — because the right technique is an empirical question, not a default.
+
+**Who it is for:** CIOs/CTOs who need AI pilots that survive security review;
+business leaders who want operational outcomes (automated collection and
+reporting, analytics summaries, compliance evidence, faster cycle times);
+compliance/risk teams who need tenant isolation, retention controls and an
+evidence pack; platform teams who want a ports-and-adapters kernel they can
+extend without forks; consulting partners who want a repeatable fixed-scope
+pilot offer with a measured go/no-go gate.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Intake<br/>UI · API · Schedule] --> B[Orchestrator<br/>Route · Budget · Track]
+    B --> C[Workers<br/>Script · Model · LLM · Tools]
+    C --> D[Verify<br/>Citations · Critic · Audit]
+    D --> E[Operate<br/>Monitor · Tokens · Evidence]
+```
+
+The kernel ships three document reference pipelines — **retrieve_answer**
+(grounded Q&A with citations), **extract** (unstructured documents to
+validated structured JSON), and **compare** (document versions contrasted
+against your criteria). Overlay applications add domain workers (fetching,
+parsing, rules, analytics, formatting) in their own repos; the kernel
+itself is never forked per application.
+
+## What's shipped
+
+| Capability | Status |
+|---|---|
+| Typed task API + durable async jobs (leases, retries, idempotency, cancellation) | Shipped |
+| Versioned workers & pipelines (script/model/LLM/hybrid) with per-worker timeout/retry governance and token attribution | Shipped (Milestone 7) |
+| Master dispatcher: claim-time routing by task + tenant stake, per-job budgets/deadlines, dead-letter + `job_events` audit, cron scheduling, health alerts | Shipped (Milestone 8) |
+| Profile-driven retrieval (hybrid dense+keyword, RRF, reranking, parent expansion) with versioned, evaluation-locked profiles | Shipped |
+| Corpus profiler (advisory dials, human approval) + offline evaluation gate (`--fail-under-recall`) | Shipped |
+| Selectable auth (local Argon2id/JWT, OIDC, scoped API keys, hybrid), closed RBAC roles, tenant isolation + pgvector RLS | Shipped |
+| Stake presets (`private-pilot`, `regulated-enterprise`) resolving deployment posture; fail-closed accelerator profile | Shipped |
+| Golden-path deployment: one-command onboarding with human approval gate, redacted evidence pack, CI golden-path with fake-model fixture | Shipped |
+| Kernel worker library (intake guard, query planner utilities, deterministic verifiers, staged ingestion framework) + importable conformance kit | Shipped (Milestone 9) |
+| Multi-host scale-out, response caching, LLM model routing, connectors/OCR | Roadmap — labelled as such throughout the docs, never claimed as shipped |
+
+## Governance, tracing and cost
+
+- **Tenant isolation first:** isolated namespaces, own retrieval profile,
+  row-level security; identity from verified credentials, never the payload.
+- **Least privilege:** closed roles (`owner`, `admin`, `ingestor`, `reader`,
+  `monitor`) map to narrow scopes; job reads and monitoring are separated.
+- **Fail-closed deployment:** the accelerator profile refuses to start with
+  auth disabled, no rate limit, or default credentials.
+- **Tracing:** Every request is traced end-to-end with OpenTelemetry — HTTP,
+  workflow, each graph node, and each LLM call as linked spans carrying
+  model, duration, and token usage. Payloads are off by default
+  (metadata-only); prompt/response capture is opt-in and truncated, so
+  tracing never becomes a data-leak channel.
+- **Cost:** Token usage is metered per tenant and task type, with soft daily
+  caps and per-job budgets (deadline, token and LLM-call limits from the
+  stake preset) enforced at submit and at worker execution. Unmeasured usage
+  is surfaced separately and never blocks alone — and we claim no savings
+  percentages until your pilot workload measures them.
+- **Review the details:** [architecture overview](./docs/architecture/overview.md) ·
+  [threat model](./docs/security/threat-model.md) · supported topologies
+  and known limits in the operator reference below.
+
+## Quickstart (demo profile)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+Copy-Item .env.example .env   # then set PINECONE_API_KEY (demo) — see Operator reference
+```
+
+Then start a local OpenAI-compatible model server, ingest `./data_source`,
+and run `agentic-rag-api` + the Streamlit UI (full commands below). For a
+client pilot, use the accelerator profile instead:
+`scripts/start-accelerator.ps1/.sh -StakeFile <your-stake.yaml>` or the
+operator-run `agentic-rag-onboard` CLI.
+
+---
+## Operator reference
+
+Everything below is the preserved operator/developer documentation:
+setup, ingestion, APIs, profiles, authentication, jobs, current scope
+(including supported topologies and known limits), and CI/CD.
 
 ## Repository structure
 

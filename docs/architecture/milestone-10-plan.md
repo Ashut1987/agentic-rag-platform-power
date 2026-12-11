@@ -46,6 +46,18 @@
   shipped). Site-specific parsing stays in overlay workers.
 - Acceptance: loader unit tests (valid/invalid/duplicate sources, disabled
   entries never schedule); scheduler integration test with a fixture source.
+- **Implemented (item #2 PR):** `ingestion/sources.py` — `SourceSpec`
+  (name, secret-free listing URLs: http(s) only, no credentials/query/
+  fragment, parser slug, cron-validated schedule, doc types, enabled;
+  extra fields forbidden), `load_sources` (YAML `sources:` file,
+  duplicate names/URLs rejected), and `register_source_schedules`
+  converting enabled specs to schedules (`source-<name>`,
+  task `ingest_source`, payload template carrying source/parser/URLs;
+  idempotent re-registration). Scheduler materialisation of a fixture
+  source proven in tests (idempotency key per fire). Execution of
+  `ingest_source` jobs (fetch/parse via overlay parser workers) lands
+  with the Item #3 spike; until then such jobs fail closed at the
+  registry rather than silently.
 
 ### #3 Reference overlay spike (in-repo, disposable)
 - A fixture overlay under `examples/overlay-spike/`: two tiny fixture
