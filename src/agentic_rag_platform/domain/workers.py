@@ -148,6 +148,10 @@ class WorkerRegistry:
 
 # ---------------------------------------------------------------------------
 # Execution governance (Milestone 7 #4)
+# NOTE (layering, tracked in milestone-7-plan follow-ups): execution
+# lives beside the contract for now and imports observability lazily;
+# long-term this belongs in the application layer alongside the
+# god-module split.
 # ---------------------------------------------------------------------------
 
 _RETRY_BASE_SECONDS = 0.1
@@ -165,18 +169,21 @@ _TRANSIENT_TYPE_NAMES = {
 def is_transient_error(error: BaseException) -> bool:
     """True only for timeout/connection-class failures worth retrying.
 
+    Uses an explicit class-name set (which includes the httpx
+    transport/timeout names) — deliberately not a module/suffix
+    heuristic, which over-matched e.g. httpx.HTTPStatusError.
     Validation, evidence, and other deterministic failures (including
     TaskExecutionError) are never transient — same policy as the job
     worker today.
     """
     if isinstance(error, (TimeoutError, ConnectionError)):
         return True
-    error_type = type(error)
-    if error_type.__name__ in _TRANSIENT_TYPE_NAMES:
-        return True
-    return error_type.__module__.startswith("httpx") and error_type.__name__.endswith(
-        ("Error", "Timeout")
-    )
+    return type(error).__name__ in _TRANSIENT_TYPE_NAMES
+
+
+def _retry_delay(attempt: int) -> float:
+    """Capped exponential backoff: 0.1s, 0.2s, 0.4s, ... at most 2.0s."""
+    return min(_RETRY_BASE_SECONDS * (2 ** (attempt - 1)), 2.0)
 
 
 async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
@@ -184,11 +191,13 @@ async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
     retries, and a `worker.<name>` span with duration/outcome/attempts
     and per-worker token-delta attribution (accumulator snapshot).
 
-    Timeout enforcement applies to async handlers (`asyncio.wait_for`);
-    synchronous handlers run to completion cooperatively and should
-    stay trivially bounded (render/validate units). Exhausted transient
-    failures re-raise the original error; mapping to HTTP-ish
-    `TaskExecutionError` semantics happens at the workflow layer.
+    Timeout enforcement applies to async handlers directly and to
+    synchronous handlers via a threadpool (`asyncio.to_thread` +
+    `wait_for`): on timeout the caller unblocks while the thread runs
+    to completion in the background (threads are not cancellable).
+    Exhausted transient failures re-raise the original error; mapping
+    to HTTP-ish `TaskExecutionError` semantics happens at the
+    workflow layer.
     Retry math note: enabling `max_retries` multiplies worst-case
     execution time by (retries + 1) — recompute the request-level
     timeout budget (PlatformSettings.worst_case_llm_seconds) before
@@ -214,9 +223,16 @@ async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
             while True:
                 attempts += 1
                 try:
-                    result = spec.handler(payload)
-                    if inspect.isawaitable(result):
-                        result = await asyncio.wait_for(result, timeout=spec.timeout_s)
+                    if inspect.iscoroutinefunction(spec.handler):
+                        result = await asyncio.wait_for(
+                            spec.handler(payload), timeout=spec.timeout_s
+                        )
+                    else:
+                        result = await asyncio.wait_for(
+                            asyncio.to_thread(spec.handler, payload), timeout=spec.timeout_s
+                        )
+                        if inspect.isawaitable(result):
+                            result = await result
                     if not isinstance(result, spec.output_schema):
                         raise TypeError(
                             f"Worker {spec.name} returned {type(result).__name__}, "
@@ -225,7 +241,7 @@ async def run_worker(spec: WorkerSpec, payload: BaseModel) -> BaseModel:
                     break
                 except Exception as error:
                     if is_transient_error(error) and attempts <= spec.max_retries:
-                        await asyncio.sleep(_RETRY_BASE_SECONDS * (2 ** (attempts - 1)))
+                        await asyncio.sleep(_retry_delay(attempts))
                         continue
                     outcome = "timeout" if isinstance(error, TimeoutError) else "error"
                     error_type = type(error).__name__

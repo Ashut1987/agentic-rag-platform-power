@@ -128,6 +128,18 @@
 - Acceptance: a new worker can be added in a test following only the docs;
   suite + golden-path CI green.
 
+## Follow-ups (tracked, from item #4 review)
+
+- **Layering:** `run_worker` execution governance lives in
+  `domain/workers.py` (lazy observability import) for cohesion with
+  the contract; long-term it belongs in the application layer,
+  alongside the god-module split noted in the Milestone 6 plan.
+- Tightened in the #4 review fix: transient classification is an
+  explicit class-name set (the httpx module/suffix heuristic
+  over-matched `HTTPStatusError`), retry backoff is capped at 2.0s
+  per sleep, and sync handlers run via threadpool + `wait_for` so
+  their timeouts are enforced (thread itself not cancellable).
+
 ## Non-targets (unchanged discipline)
 
 - Master dispatcher upgrades — routing by stake, dead-letter, scheduler,

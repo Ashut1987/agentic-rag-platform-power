@@ -4,6 +4,7 @@ TaskExecutionError mapping at the workflow layer.
 """
 
 import asyncio
+import time
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -16,6 +17,8 @@ from agentic_rag_platform.domain.workers import (
     WorkerKind,
     WorkerRegistry,
     WorkerSpec,
+    _retry_delay,
+    is_transient_error,
     run_worker,
 )
 from agentic_rag_platform.observability.tracing import (
@@ -176,6 +179,28 @@ class GovernanceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await run_worker(self._spec(slow, timeout_s=0.01, max_retries=1), _In())
         self.assertEqual(calls, 2)
+
+    def test_retry_delay_is_capped_and_status_errors_not_transient(self):
+        self.assertEqual(_retry_delay(1), 0.1)
+        self.assertEqual(_retry_delay(3), 0.4)
+        self.assertEqual(_retry_delay(10), 2.0)
+        self.assertEqual(_retry_delay(11), 2.0)
+
+        class HTTPStatusError(Exception):
+            pass
+
+        self.assertFalse(is_transient_error(HTTPStatusError("500")))
+        self.assertTrue(is_transient_error(ConnectionError("down")))
+        self.assertTrue(is_transient_error(TimeoutError("slow")))
+
+    async def test_sync_handler_timeout_enforced_via_threadpool(self):
+        def slow_sync(payload):
+            time.sleep(0.2)
+            return _Out()
+
+        with self.assertRaises(TimeoutError):
+            await run_worker(self._spec(slow_sync, timeout_s=0.01), _In())
+        self.assertEqual(self._worker_span().attributes["worker.outcome"], "timeout")
 
     async def test_sync_handler_runs(self):
         def sync_handler(payload):
