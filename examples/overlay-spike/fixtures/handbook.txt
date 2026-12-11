@@ -1,0 +1,4 @@
+Employee handbook notice (fixture document).
+Every permanent employee is entitled to 24 days of annual leave per year.
+A maximum of 5 unused annual leave days may be carried forward to the
+next calendar year.

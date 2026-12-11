@@ -1,0 +1,12 @@
+sources:
+  - name: nightly-handbook
+    listing_urls: ["https://example.invalid/handbook/index"]
+    parser: handbook_listing
+    schedule: "*/15 * * * *"
+    doc_types: ["txt"]
+  - name: policy-feed
+    listing_urls: ["https://example.invalid/policy/feed"]
+    parser: policy_feed
+    schedule: "0 2 * * *"
+    doc_types: ["txt"]
+    enabled: false

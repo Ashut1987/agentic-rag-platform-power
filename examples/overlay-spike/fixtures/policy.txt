@@ -1,0 +1,3 @@
+IT policy notice (fixture document).
+Passwords must be at least 14 characters long.
+Multi-factor authentication is mandatory for all cloud accounts.
