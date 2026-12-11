@@ -625,6 +625,16 @@ async def execute_task_endpoint(
 # --- Durable async jobs (Milestone 4d) ---------------------------------------
 
 
+class JobEventResponse(BaseModel):
+    id: int
+    job_id: str
+    tenant_id: Optional[str]
+    event: str
+    actor: str
+    detail: dict
+    created_at: str
+
+
 class JobResponse(BaseModel):
     id: str
     status: str
@@ -719,6 +729,20 @@ def get_task_job(
     if record is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return _job_response(record)
+
+
+@app.get("/api/v1/jobs/{job_id}/events", response_model=List[JobEventResponse])
+def list_task_job_events(
+    job_id: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("jobs:read")),
+):
+    """Audit trail for one job (Milestone 8 #4), tenant-scoped like get."""
+    _require_tenant(_principal)
+    store = _job_store(http_request)
+    if store.get(job_id, tenant_id=_principal.tenant_id) is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return [JobEventResponse(**event) for event in store.list_events(job_id, _principal.tenant_id)]
 
 
 @app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse)

@@ -1,6 +1,6 @@
 # Milestone 8 — Master Dispatcher (Multi-Agent Phase B)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#2 merged in PRs #28/#29, #3 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestone 7 / Phase A merged in PRs #22–#27; items #1–#3 merged in PRs #28–#30, #4 implemented on its branch)
 - Baseline: `main` @ `990e2fd` (M7 merged; 234 unit tests green; ~8.6/10)
 - Target: the job worker becomes a **master dispatcher** — it routes work by
   task + tenant stake, enforces per-job budgets/deadlines, dead-letters
@@ -106,6 +106,20 @@
 - `GET /api/v1/jobs/{id}/events` gated by `jobs:read`, tenant-scoped.
 - Acceptance: lifecycle test asserts the event sequence for success,
   retry-then-success, dead-letter, and budget-blocked paths.
+- **Implemented (item #4 PR):** terminal `dead_lettered` status when
+  transient retries exhaust (lease-expiry exhaustion included;
+  deterministic failures remain `failed`), included in payload purge
+  and `?status=dead_lettered` listing. `job_events` audit table
+  (job_id, tenant, event, actor, redacted detail JSON, timestamps)
+  written by the store for `queued` (API, only on creation — replayed
+  idempotent submits don't duplicate) / `claimed` / `retry` /
+  `succeeded` / `failed` / `dead_lettered` / `cancelled` transitions
+  and by the worker for `started` / `step_passed` / `step_failed` /
+  `budget_blocked`; event-write failures are suppressed so they can
+  never mask a job's terminal transition. `GET
+  /api/v1/jobs/{id}/events` gated by `jobs:read`, tenant-scoped
+  (cross-tenant 404). Events are purged 30 days after each job's
+  payload-retention window (per-tenant retention + 30d).
 
 ### #5 Scheduler
 - `scheduled_jobs` table: name, cron expression, task_type, payload template

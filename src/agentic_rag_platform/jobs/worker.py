@@ -191,6 +191,13 @@ class JobWorker:
             for key in ("job_deadline_seconds", "job_token_budget", "job_max_llm_calls")
         )
 
+    async def _record_event(self, job: JobRecord, event: str, detail: dict) -> None:
+        # Audit writes must never mask the job's own terminal transition.
+        with suppress(Exception):
+            await asyncio.to_thread(
+                self.store.record_event, job.id, job.tenant_id, event, self.worker_id, detail
+            )
+
     def _budget_for(self, job: JobRecord, stake: Optional[str]):
         preset = self._preset_budget_values(stake)
         try:
@@ -277,13 +284,12 @@ class JobWorker:
                 or self.app_db_path is not None
             ):
                 stake = await asyncio.to_thread(self._stake_for, job)
+            decision = None
             if self.dispatcher is not None:
                 try:
                     decision = self.dispatcher.resolve(request.task_type, stake)
                 except DispatcherError as error:
                     raise TaskExecutionError(str(error), status_code=422) from error
-                if self.route_executor is not None:
-                    response = await self.route_executor(decision, request, principal)
             if self._budget_configured(stake):
                 budget = self._budget_for(job, stake)
                 if budget.deadline is not None and datetime.now(timezone.utc) > budget.deadline:
@@ -291,13 +297,26 @@ class JobWorker:
                         "Job deadline exceeded before execution.", status_code=429
                     )
                 budget_token = set_current_budget(budget)
+            await self._record_event(
+                job, "started", {"attempt": job.attempts, "task_type": job.task_type}
+            )
+            if decision is not None and self.route_executor is not None:
+                response = await self.route_executor(decision, request, principal)
             if response is None:
                 response = await self.registry.execute(request, principal=principal)
+            await self._record_event(job, "step_passed", {"attempt": job.attempts})
             result = response.model_dump(mode="json")
             await asyncio.to_thread(self.store.complete, job.id, self.worker_id, result)
             logger.info("Job %s succeeded (attempt %d).", job.id, job.attempts)
         except TaskExecutionError as error:
             status_code = error.status_code
+            event_name = "budget_blocked" if error.status_code == 429 else "step_failed"
+            event_detail = (
+                {"reason": str(error)[:160]}
+                if event_name == "budget_blocked"
+                else {"error_type": type(error).__name__, "status_code": error.status_code}
+            )
+            await self._record_event(job, event_name, event_detail)
             # Deterministic task failures (validation/evidence) are not
             # retried: requeueing would repeat the same outcome.
             terminal_error = f"TaskExecutionError({error.status_code}): {error}"
@@ -311,6 +330,11 @@ class JobWorker:
             )
         except Exception as error:  # noqa: BLE001 - worker must survive job failures
             status_code = 500
+            await self._record_event(
+                job,
+                "step_failed",
+                {"error_type": type(error).__name__, "attempt": job.attempts},
+            )
             delay = min(self.retry_base_seconds * (2 ** max(0, job.attempts - 1)), 60.0)
             logger.warning(
                 "Job %s failed (%s); retry in %.0fs.", job.id, type(error).__name__, delay

@@ -113,7 +113,9 @@ class JobStoreTests(unittest.TestCase):
         second = self.store.claim_one("w1", lease_seconds=-1)
         self.assertEqual(second.attempts, 2)
         self.assertEqual(self.store.reap_expired_leases(), 1)
-        self.assertEqual(self.store.get(job.id).status, "failed")
+        # Exhausted lease attempts dead-letter (Milestone 8 #4), distinct
+        # from deterministic `failed`.
+        self.assertEqual(self.store.get(job.id).status, "dead_lettered")
 
     def test_fail_requeues_then_exhausts(self):
         job, _ = self._enqueue(max_attempts=2)
@@ -123,7 +125,7 @@ class JobStoreTests(unittest.TestCase):
 
         self.store.claim_one("w1")
         failed = self.store.fail(job.id, "w1", "boom again", retry_delay_seconds=0)
-        self.assertEqual(failed.status, "failed")
+        self.assertEqual(failed.status, "dead_lettered")
         self.assertEqual(failed.error, "boom again")
 
     def test_cancel_running_job_discards_result_on_complete(self):

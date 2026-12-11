@@ -68,7 +68,7 @@ on the repository root being on `sys.path`.
 | `profiling/selector.py` | Advisory profile-dial recommendation (`agentic-rag-profile-corpus`) |
 | `evaluation/models.py`, `evaluation/runner.py` | Offline retrieval-quality harness: Recall@k, MRR, nDCG, latency (`agentic-rag-evaluate`) |
 | `observability/tracing.py` | OpenTelemetry spans, LLM payload opt-in, per-request token usage accumulator |
-| `storage/jobs.py` | DB-backed durable job queue (leases, idempotency, persisted scopes, payload purge) |
+| `storage/jobs.py` | DB-backed durable job queue (leases, idempotency, persisted scopes, dead-letter + `job_events` audit, payload/event purge) |
 | `storage/request_metrics.py` | Tenant-scoped request/job telemetry and dashboard aggregates (incl. token totals) |
 | `storage/active_namespace.py` | Active-corpus manifest adapter (demo profile) |
 | `storage/prune.py` | Stale staging-namespace cleanup |
@@ -105,6 +105,7 @@ autonomous agent.
 | `tests/unit/test_stake_persistence.py` | Tenant stake persistence (store/CLI/migration) and per-tenant purge retention |
 | `tests/unit/test_dispatcher.py` | Stake routing resolution, fail-closed unknown presets, worker claim-time routing to dummy pipelines |
 | `tests/unit/test_job_budgets.py` | Per-job budget resolution/checks, mid-pipeline exhaustion, worker deadline failures, preset defaults |
+| `tests/unit/test_job_events.py` | Job lifecycle event sequences (success/retry/dead-letter/budget-blocked), events endpoint scoping, event purge |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
