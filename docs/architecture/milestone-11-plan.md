@@ -91,6 +91,17 @@
   even lazy) after the move; import identity/behaviour of
   `from agentic_rag_platform.domain.workers import run_worker`
   unchanged.
+- **Implemented (item #2 PR):** implementation (timeout/threadpool,
+  transient classification + capped backoff, budget check,
+  span/token attribution) moved verbatim to
+  `application/worker_execution.py`; `domain/workers.py` keeps
+  delegating wrappers for `run_worker`, `is_transient_error`, and
+  the private `_retry_delay` (one existing governance test imports
+  it) — zero call-site/test changes. Budget context
+  (`JobBudgetContext`, `resolve_job_budget`, context-var accessors)
+  stays in domain as a contract value. New layering test
+  (`test_worker_execution_layering.py`) pins both import paths and
+  the observability-free domain module.
 
 ### #3 God-module splits behind facades (`deployment.py`, `onboarding.py`)
 - `deployment.py` is 841 lines with clear fault lines by function
