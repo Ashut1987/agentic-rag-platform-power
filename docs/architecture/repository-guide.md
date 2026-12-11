@@ -154,6 +154,7 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `docs/architecture/chunking-embedding-retrieval-strategy.md` | Chunking/embedding/retrieval strategy decisions |
 | `docs/architecture/pilot-hardening-plan.md` | Milestone 5 gates G1–G4, claims register, pilot metrics |
 | `docs/architecture/milestone-6-plan.md` | Milestone 6 delivered scope (#7→#6→#5a→#3→#5b→#1→#2→#4), claims updates, carried limits |
+| `docs/architecture/milestone-11-plan.md` | Milestone 11 scope: behaviour-preserving refactor (requirements generation, run_worker layering, god-module splits, orjson re-check, golden-path duration) |
 | `docs/architecture/remediation-goals.md` | Measurable goals and acceptance criteria per milestone |
 | `docs/architecture/branching-strategy.md` | Branch, pull-request, protection, and release flow |
 | `docs/adr/0001-src-layout-and-release.md` | Package layout and release-boundary decision |
