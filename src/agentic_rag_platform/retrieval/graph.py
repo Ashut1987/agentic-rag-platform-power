@@ -7,7 +7,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from langchain_core.prompts import PromptTemplate
-from langgraph.graph import END, StateGraph
 
 from ..auth.store import AppDbStore
 from ..config import ConfigurationError, PlatformSettings, load_settings
@@ -21,7 +20,14 @@ from ..storage.active_namespace import (
     TenantActiveNamespaceStore,
     tenant_namespace,
 )
-from .graph_workers import GraphWorkerInput, register_graph_workers
+from .graph_workers import register_graph_workers
+from .pipeline import (
+    compile_pipeline,
+    default_answer_pipeline,
+    default_predicates,
+    default_retrieval_pipeline,
+    make_state_node,
+)
 from .service import RetrievalService, RetrievedChunk
 
 load_dotenv()
@@ -484,62 +490,29 @@ class ProductionAgentGraph:
         return registry
 
     def _node_fn(self, name: str):
-        """Resolve a node through the worker registry (Milestone 7 #2).
+        """Resolve a node through the worker registry (Milestone 7 #2/#3).
 
         The spec is resolved at build time, so `worker_registry.replace`
         before building substitutes the node's handler — the seam tests
-        and future pipelines use. Execution semantics (DTO round-trip,
+        and pipelines use. Execution semantics (DTO round-trip,
         partial-update merge) are identical to calling the method.
         """
         spec = self._worker_registry().resolve(name, "1.0.0")
+        return make_state_node(spec)
 
-        async def node(state):
-            payload = GraphWorkerInput.model_validate(state)
-            result = spec.handler(payload)
-            if asyncio.iscoroutine(result):
-                result = await result
-            return result.model_dump(exclude_none=True)
-
-        return node
+    def _compile_default(self, spec) -> Any:
+        return compile_pipeline(
+            spec,
+            self._worker_registry(),
+            default_predicates(self),
+            state_schema=GraphState,
+            node_wrapper=lambda name, fn: _trace_node(name, fn, self),
+        )
 
     def build_retrieval_graph(self):
-        """Build the retrieval/rerank-only graph used by non-answer workflows."""
-
-        workflow = StateGraph(GraphState)
-        workflow.add_node(
-            "intent_routing", _trace_node("intent_routing", self._node_fn("intent_routing"), self)
-        )
-        workflow.add_node("retrieval", _trace_node("retrieval", self._node_fn("retrieval"), self))
-        workflow.add_node("rerank", _trace_node("rerank", self._node_fn("rerank"), self))
-
-        workflow.set_entry_point("intent_routing")
-        workflow.add_edge("intent_routing", "retrieval")
-        workflow.add_edge("retrieval", "rerank")
-        workflow.add_edge("rerank", END)
-        return workflow.compile()
+        """Compiled default retrieval-only graph (non-answer workflows)."""
+        return self._compile_default(default_retrieval_pipeline())
 
     def build_graph(self):
-        workflow = StateGraph(GraphState)
-        workflow.add_node(
-            "intent_routing", _trace_node("intent_routing", self._node_fn("intent_routing"), self)
-        )
-        workflow.add_node("retrieval", _trace_node("retrieval", self._node_fn("retrieval"), self))
-        workflow.add_node("rerank", _trace_node("rerank", self._node_fn("rerank"), self))
-        workflow.add_node("generator", _trace_node("generator", self._node_fn("generator"), self))
-        workflow.add_node("critic", _trace_node("critic", self._node_fn("critic"), self))
-        workflow.add_node("rewrite", _trace_node("rewrite", self._node_fn("rewrite"), self))
-        workflow.add_node("reject", _trace_node("reject", self._node_fn("reject"), self))
-
-        workflow.set_entry_point("intent_routing")
-        workflow.add_edge("intent_routing", "retrieval")
-        workflow.add_edge("retrieval", "rerank")
-        workflow.add_edge("rerank", "generator")
-        workflow.add_edge("generator", "critic")
-        workflow.add_conditional_edges(
-            "critic",
-            self.route_after_critic,
-            {"valid": END, "retry": "rewrite", "invalid": "reject"},
-        )
-        workflow.add_edge("rewrite", "retrieval")
-        workflow.add_edge("reject", END)
-        return workflow.compile()
+        """Compiled default answer graph (Milestone 7 #3)."""
+        return self._compile_default(default_answer_pipeline())

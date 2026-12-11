@@ -1,6 +1,6 @@
 # Milestone 7 — WorkerSpec & Pipeline Compiler (Multi-Agent Phase A)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#2 implemented, #1 merged in PR #22)
+- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#2 merged in PRs #22/#23, #3 implemented on its branch)
 - Baseline: `main` @ `d2dca8e` (M6 merged; 191 unit tests green; ~8.5/10)
 - Target: the kernel's steps become **executable, versioned workers**
   composed into pipelines — behaviour-identical for the existing three
@@ -78,6 +78,16 @@
 - Acceptance: compiled pipelines produce identical critic/rewrite/reject
   routing on fixture states; unknown worker/predicate names fail at compile
   time, not runtime.
+- **Implemented (item #3 PR):** `retrieval/pipeline.py` —
+  `PipelineSpec` (ordered `WorkerRef`s, edges, conditional routes by
+  named predicate), `PipelineRegistry.register_pipeline()` (code-only),
+  and `compile_pipeline` building the LangGraph `StateGraph` through
+  the existing `_trace_node` wrapper. `build_graph`/
+  `build_retrieval_graph` are now compiled defaults
+  (`default_answer_pipeline` / `default_retrieval_pipeline` with the
+  `critic_route` predicate); unknown worker/predicate names raise
+  `PipelineCompileError` at compile time. Routing equivalence proven
+  in `tests/unit/test_pipeline.py` plus the unchanged graph suites.
 
 ### #4 Per-worker execution governance
 - Wrapper enforces per-worker `timeout_s` (`asyncio.wait_for`), bounded
