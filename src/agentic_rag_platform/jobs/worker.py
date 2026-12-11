@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
 from dotenv import load_dotenv
@@ -52,6 +52,7 @@ from ..storage.request_metrics import (
 )
 from ..storage.schedules import ScheduleStore
 from .dispatcher import TASK_DEFAULT_PIPELINES, Dispatcher, DispatcherError, RouteDecision
+from .health import AlertEvent, emit_alert, lease_spike_alert, stall_alerts, zero_output_alert
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -135,6 +136,9 @@ class JobWorker:
         token_cap: int = 0,
         app_db_path: Any = None,
         schedule_store: Optional[ScheduleStore] = None,
+        alert_webhook_url: str = "",
+        lease_spike_threshold: int = 5,
+        stall_after_seconds: int = 60,
         job_deadline_seconds: int = 0,
         job_token_budget: int = 0,
         job_max_llm_calls: int = 0,
@@ -156,6 +160,9 @@ class JobWorker:
         self.token_cap = token_cap
         self.app_db_path = app_db_path
         self.schedule_store = schedule_store
+        self.alert_webhook_url = alert_webhook_url
+        self.lease_spike_threshold = lease_spike_threshold
+        self.stall_after_seconds = stall_after_seconds
         self.job_deadline_seconds = job_deadline_seconds
         self.job_token_budget = job_token_budget
         self.job_max_llm_calls = job_max_llm_calls
@@ -194,6 +201,12 @@ class JobWorker:
             preset.get(key)
             for key in ("job_deadline_seconds", "job_token_budget", "job_max_llm_calls")
         )
+
+    async def _emit_alert(self, alert: Optional[AlertEvent]) -> None:
+        if alert is None:
+            return
+        with suppress(Exception):
+            await asyncio.to_thread(emit_alert, alert, self.alert_webhook_url)
 
     async def _record_event(self, job: JobRecord, event: str, detail: dict) -> None:
         # Audit writes must never mask the job's own terminal transition.
@@ -251,7 +264,14 @@ class JobWorker:
             )
             if purged:
                 logger.info("Purged payload/result from %d terminal jobs.", purged)
-        await asyncio.to_thread(self.store.reap_expired_leases)
+        now_dt = datetime.now(timezone.utc)
+        if self.stall_after_seconds >= 0:
+            stall_cutoff = (now_dt - timedelta(seconds=self.stall_after_seconds)).isoformat()
+            stalled = await asyncio.to_thread(self.store.list_stalled_running, stall_cutoff)
+            for stall_alert in stall_alerts(stalled, now=now_dt):
+                await self._emit_alert(stall_alert)
+        reclaimed = await asyncio.to_thread(self.store.reap_expired_leases)
+        await self._emit_alert(lease_spike_alert(reclaimed, self.lease_spike_threshold, now=now_dt))
         if self.schedule_store is not None:
             try:
                 materialised = await asyncio.to_thread(
@@ -321,6 +341,13 @@ class JobWorker:
                 response = await self.registry.execute(request, principal=principal)
             await self._record_event(job, "step_passed", {"attempt": job.attempts})
             result = response.model_dump(mode="json")
+            if self.schedule_store is not None:
+                schedule = await asyncio.to_thread(
+                    self.schedule_store.get_schedule_by_last_job_id, job.id
+                )
+                await self._emit_alert(
+                    zero_output_alert(schedule, job.id, result, now=datetime.now(timezone.utc))
+                )
             await asyncio.to_thread(self.store.complete, job.id, self.worker_id, result)
             logger.info("Job %s succeeded (attempt %d).", job.id, job.attempts)
         except TaskExecutionError as error:
@@ -457,6 +484,7 @@ def _schedules_cli(args: argparse.Namespace, settings: Any) -> None:
             tenant_slug=tenant_slug,
             scopes=scopes,
             enabled=not args.disabled,
+            expect_output=args.expect_output,
         )
     except ValueError as error:
         print(str(error), file=sys.stderr)
@@ -483,6 +511,11 @@ def main() -> None:
     parser.add_argument("--tenant-slug", default=None)
     parser.add_argument("--scopes", default=None, help="Comma-separated job scopes")
     parser.add_argument("--disabled", action="store_true")
+    parser.add_argument(
+        "--expect-output",
+        action="store_true",
+        help="Alert when a scheduled run succeeds with zero output (Milestone 8 #6)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -514,6 +547,9 @@ def main() -> None:
         job_max_llm_calls=getattr(settings, "job_max_llm_calls", 0),
         app_db_path=settings.app_db_file,
         schedule_store=schedule_store,
+        alert_webhook_url=getattr(settings, "alert_webhook_url", ""),
+        lease_spike_threshold=getattr(settings, "alert_lease_spike_threshold", 5),
+        stall_after_seconds=getattr(settings, "alert_stall_after_seconds", 60),
         dispatcher=Dispatcher(),
         route_executor=_build_route_executor(graph, pipelines, registry),
     )
