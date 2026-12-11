@@ -1,6 +1,6 @@
 # Milestone 9 — Kernel Worker Library (Multi-Agent Phase C)
 
-- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; items #1–#2 merged in PRs #35/#36, #3 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34; items #1–#3 merged in PRs #35–#37, #4 implemented on its branch)
 - Baseline: `main` @ `217b100` (M8 merged; 282 unit tests green)
 - Target: the reusable, deterministic **kernel worker library** —
   intake guard, query planner, verifier utilities, and a staged
@@ -85,6 +85,18 @@
   and composed by the ingestion service; staged-namespace atomicity,
   profile stamping, and tenant routing unchanged. Golden-path ingest
   and the staged-ingestion tests are the net.
+- **Implemented (item #4 PR):** `ingestion/framework.py` — the five
+  staged workers registered via `register_ingestion_workers`
+  (load/chunk script, embed model, upsert/activate script with
+  governance timeouts; logic moved verbatim: document loading with
+  dedupe, vector ids/metadata stamping, batched upsert,
+  count-verify-then-promote activation). `ingestion.service.ingest`
+  resolves tenant context as before, then composes the stages via
+  `execute_worker` under an `asyncio.run` boundary (CLI/sync entry
+  point unchanged); `load_documents`/`_make_vectors`/`_vector_id`
+  re-exported from the service for compatibility. Substitution seam:
+  `ingest(worker_registry=...)` injection, proven in tests with a
+  fake embed worker. Existing ingestion suites pass unedited.
 
 ### #5 Conformance promotion + docs/claims
 - Promote the `assert_*` helpers from
