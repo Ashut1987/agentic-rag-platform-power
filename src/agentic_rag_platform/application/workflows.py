@@ -140,6 +140,10 @@ class TaskWorkflowRegistry:
                     },
                 )
                 return response
+        except TimeoutError as error:
+            # Worker/graph timeouts exhausted under governance surface
+            # with the same 504 semantics as request timeouts (M7 #4).
+            raise TaskExecutionError("The requested task type timed out.", 504) from error
         finally:
             principal_var.reset(token)
 

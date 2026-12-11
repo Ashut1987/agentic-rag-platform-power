@@ -10,7 +10,6 @@ workers live in `retrieval/graph_workers.py`; the pipeline compiler
 (#3) will unify both registries.
 """
 
-import inspect
 import json
 import logging
 import re
@@ -24,7 +23,14 @@ from ..domain.tasks import (
     RetrieveAnswerResult,
     SourceCitation,
 )
-from ..domain.workers import BudgetClass, WorkerKind, WorkerRegistry, WorkerSpec
+from ..domain.workers import (
+    BudgetClass,
+    WorkerKind,
+    WorkerRegistry,
+    WorkerSpec,
+    is_transient_error,
+    run_worker,
+)
 from ..observability.tracing import record_llm_usage, trace_span
 
 logger = logging.getLogger(__name__)
@@ -363,17 +369,30 @@ def register_workflow_workers(agent_system: Any) -> WorkerRegistry:
 async def execute_worker(
     registry: WorkerRegistry, name: str, payload: BaseModel, version: str = "1.0.0"
 ):
-    """Resolve a worker by name/version and run it with contract checks."""
+    """Resolve a worker by name/version and run it under governance.
+
+    Exhausted transient failures map to TaskExecutionError semantics
+    (timeout -> 504, connection -> 502); deterministic failures
+    (including handler-raised TaskExecutionError) pass through unchanged.
+    """
     spec = registry.resolve(name, version)
     if not isinstance(payload, spec.input_schema):
         raise TypeError(
             f"Worker {name} expects {spec.input_schema.__name__}, got {type(payload).__name__}"
         )
-    result = spec.handler(payload)
-    if inspect.isawaitable(result):
-        result = await result
-    if not isinstance(result, spec.output_schema):
-        raise TypeError(
-            f"Worker {name} returned {type(result).__name__}, expected {spec.output_schema.__name__}"
-        )
-    return result
+    try:
+        return await run_worker(spec, payload)
+    except TaskExecutionError:
+        raise
+    except TimeoutError as error:
+        raise TaskExecutionError(f"Worker {name} timed out.", status_code=504) from error
+    except ConnectionError as error:
+        raise TaskExecutionError(
+            f"Worker {name} failed due to a connection error.", status_code=502
+        ) from error
+    except Exception as error:
+        if is_transient_error(error):
+            raise TaskExecutionError(
+                f"Worker {name} failed due to a connection error.", status_code=502
+            ) from error
+        raise

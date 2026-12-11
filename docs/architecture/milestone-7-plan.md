@@ -1,6 +1,6 @@
 # Milestone 7 — WorkerSpec & Pipeline Compiler (Multi-Agent Phase A)
 
-- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#2 merged in PRs #22/#23, #3 implemented on its branch)
+- Status: **In progress** (created 2026-12-11, after Milestone 6 merged in PR #21; items #1–#3 merged in PRs #22–#24, #4 implemented on its branch)
 - Baseline: `main` @ `d2dca8e` (M6 merged; 191 unit tests green; ~8.5/10)
 - Target: the kernel's steps become **executable, versioned workers**
   composed into pipelines — behaviour-identical for the existing three
@@ -101,6 +101,21 @@
 - Acceptance: timeout/retry/budget unit tests with dummy workers; worst-case
   timeout budget updated if retry maths changes it (startup warning stays
   truthful).
+- **Implemented (item #4 PR):** `run_worker` governance in
+  `domain/workers.py` — `asyncio.wait_for` timeouts for async handlers
+  (sync handlers documented as cooperative), bounded retries for
+  transient classes only (builtin timeout/connection + httpx transport
+  names; validation/evidence/`TaskExecutionError` never retried),
+  `worker.<name>` spans with name/version/kind/duration/outcome/
+  attempts/error-type and per-worker token-delta attribution via
+  accumulator snapshots (no new stores). Both execution paths route
+  through it (pipeline `make_state_node`, workflow `execute_worker`
+  mapping exhausted transients to 504/502; registry `execute` maps
+  graph `TimeoutError` to 504). Retrieval/rerank specs carry 120s
+  timeouts for cold embedding load. All shipped workers declare
+  `max_retries=0`, so the worst-case timeout budget maths is
+  unchanged (documented in `run_worker`); critic-malformed
+  null+warning behaviour untouched.
 
 ### #5 Conformance kit + docs
 - `tests/unit/test_worker_conformance.py`: reusable contract checks other
@@ -112,6 +127,18 @@
   "registered workers/pipelines, code-reviewed composition".
 - Acceptance: a new worker can be added in a test following only the docs;
   suite + golden-path CI green.
+
+## Follow-ups (tracked, from item #4 review)
+
+- **Layering:** `run_worker` execution governance lives in
+  `domain/workers.py` (lazy observability import) for cohesion with
+  the contract; long-term it belongs in the application layer,
+  alongside the god-module split noted in the Milestone 6 plan.
+- Tightened in the #4 review fix: transient classification is an
+  explicit class-name set (the httpx module/suffix heuristic
+  over-matched `HTTPStatusError`), retry backoff is capped at 2.0s
+  per sleep, and sync handlers run via threadpool + `wait_for` so
+  their timeouts are enforced (thread itself not cancellable).
 
 ## Non-targets (unchanged discipline)
 

@@ -90,6 +90,9 @@ def register_graph_workers(graph: Any, registry: Optional[WorkerRegistry] = None
             input_schema=GraphWorkerInput,
             output_schema=GraphWorkerOutput,
             handler=_wrap_node(graph.retrieval_node),
+            # Headroom for cold embedding-model load on first use, so
+            # governance timeouts don't fail a healthy first query.
+            timeout_s=120.0,
             tenant_scoped=True,
         ),
         WorkerSpec(
@@ -99,6 +102,7 @@ def register_graph_workers(graph: Any, registry: Optional[WorkerRegistry] = None
             input_schema=GraphWorkerInput,
             output_schema=GraphWorkerOutput,
             handler=_wrap_node(graph.rerank_node),
+            timeout_s=120.0,
             tenant_scoped=True,
         ),
         WorkerSpec(
