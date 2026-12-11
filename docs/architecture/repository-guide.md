@@ -50,6 +50,7 @@ on the repository root being on `sys.path`.
 | `retrieval/service.py` | Profile-driven retrieval execution (candidates, fusion, rerank, expansion) |
 | `retrieval/graph.py` | LangGraph generation/critic workflow; schema-bound critic with bounded fallback; nodes resolved via the graph worker registry |
 | `retrieval/graph_workers.py` | Graph-node WorkerSpecs wrapping ProductionAgentGraph node methods (DTO adapters) |
+| `retrieval/pipeline.py` | PipelineSpec/registry and the LangGraph compiler; compiled default pipelines + named route predicates |
 | `retrieval/embeddings.py` | Lazy embedding wrapper used by the graph |
 | `ingestion/service.py` | TXT/PDF/DOCX loading, chunking, embedding, staged upsert, namespace activation |
 | `ingestion/chunkers.py` | Token-aware recursive chunker implementations |
@@ -97,6 +98,7 @@ autonomous agent.
 | `tests/unit/test_tracing.py` | Span attributes and LLM usage accounting |
 | `tests/unit/test_workers.py` | WorkerSpec contract validation, registry semantics, WorkflowStep worker-ref backward compatibility |
 | `tests/unit/test_graph_workers.py` | Graph/workflow worker registration, substitution seams, tenant propagation through workers |
+| `tests/unit/test_pipeline.py` | PipelineSpec validation, compile-time failures, compiled routing equivalence (valid/retry/reject, retrieval-only) |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |
