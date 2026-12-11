@@ -92,7 +92,13 @@ class GraphWorkerSubstitutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(generator.timeout_s, 42.0)
         self.assertEqual(registry.resolve("critic").timeout_s, 7.0)
         node_names = {
-            "intent_routing", "retrieval", "rerank", "generator", "critic", "rewrite", "reject"
+            "intent_routing",
+            "retrieval",
+            "rerank",
+            "generator",
+            "critic",
+            "rewrite",
+            "reject",
         }
         self.assertTrue(
             all(spec.tenant_scoped for spec in registry.specs() if spec.name in node_names)
