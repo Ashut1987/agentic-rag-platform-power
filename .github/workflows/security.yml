@@ -54,10 +54,10 @@ jobs:
         # until upstream ships a fix — remove when pip-audit passes bare.
         run: >-
           pip-audit
-          --ignore-vuln-id PYSEC-2026-4403
-          --ignore-vuln-id PYSEC-2026-4404
-          --ignore-vuln-id PYSEC-2026-4405
-          --ignore-vuln-id PYSEC-2026-4406
+          --ignore-vuln PYSEC-2026-4403
+          --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405
+          --ignore-vuln PYSEC-2026-4406
       - name: Scan application source
         run: bandit -c pyproject.toml -r src
 
