@@ -41,7 +41,7 @@ on the repository root being on `sys.path`.
 | `domain/profiles.py` | Versioned retrieval-profile contracts and hard constraints |
 | `domain/workers.py` | WorkerSpec contract, WorkerRef, bounded WorkerRegistry, and `run_worker` execution governance (timeout/transient retries/span attribution) |
 | `application/workflows.py` | Explicit bounded workflow registry; handlers compose workflow-step workers |
-| `application/workers.py` | Workflow-step workers (extraction/comparison generation, schema validation, rendering) and shared payload/validation helpers |
+| `application/workers.py` | Workflow-step workers (extraction/comparison generation, schema validation, rendering, intake guard) and shared payload/validation helpers |
 | `providers/vector_store.py` | `VectorStore` port and Pinecone adapter |
 | `providers/pgvector_store.py` | pgvector adapter with hybrid keyword search for RRF fusion |
 | `providers/embeddings.py` | Embedding provider port; HuggingFace and ONNX adapters with pinned revisions |
@@ -110,6 +110,7 @@ autonomous agent.
 | `tests/unit/test_job_events.py` | Job lifecycle event sequences (success/retry/dead-letter/budget-blocked), events endpoint scoping, event purge |
 | `tests/unit/test_scheduler.py` | Schedule due/materialise semantics (fake clock), idempotent firing, CAS advancement, skip-missed, worker poller integration |
 | `tests/unit/test_health_alerts.py` | Alert detectors (fake clocks), webhook emission/failure isolation, worker stall/spike/zero-output integration |
+| `tests/unit/test_intake_guard.py` | Intake guard validation (no-leak errors), worker claim-time deterministic failure, scheduler-template blocking |
 | `tests/unit/test_deployment.py` | Deployment-core env forcing/validation, fake-model heuristics, smoke-client flow |
 | `tests/unit/test_deployment_config.py` | Compose api/worker environment parity via the shared env anchor |
 | `tests/unit/test_stake_profile.py` | StakeProfile presets, regulated floors, precedence, settings resolution |

@@ -1,0 +1,107 @@
+# Milestone 9 — Kernel Worker Library (Multi-Agent Phase C)
+
+- Status: **In progress** (created 2026-12-11, after Milestones 7–8 merged in PRs #22–#34)
+- Baseline: `main` @ `217b100` (M8 merged; 282 unit tests green)
+- Target: the reusable, deterministic **kernel worker library** —
+  intake guard, query planner, verifier utilities, and a staged
+  ingestion framework — registered as ordinary workers/pipelines
+  through the Milestone 7 contracts, exercised immediately by the
+  existing three workflows. Still deterministic software: no
+  LLM-chosen routing, no dynamic loading.
+- Process: **one PR per item**, suite + golden-path CI green at every
+  merge. Behaviour-preserving unless an item states its one
+  intentional semantics change; a red existing test stops the item.
+
+## Delivered (item #1 implemented; #2–#5 pending, one PR each)
+
+| # | Item | Gain | Effort |
+|---|---|---|---|
+| 1 | Intake guard worker (payload validation at worker claim) | Kernel library | S |
+| 2 | Query planner utilities (deterministic intent/rewrite-gap workers) | Kernel library | S–M |
+| 3 | Deterministic verifier workers (citation/source consistency) | Trustworthiness | S–M |
+| 4 | Ingestion framework (staged workers composed by the ingest service) | Kernel library | M |
+| 5 | Conformance-kit promotion + docs/claims close-out | Adoptability | S |
+
+## Item detail
+
+### #1 Intake guard worker
+- `intake_guard` script worker in `application/workers.py`: validates a
+  stored payload against the discriminated `TaskRequest` union and,
+  when `tenant_required`, the presence of a tenant; invalid payloads
+  raise deterministic `TaskExecutionError(422)` with a generic
+  message (no payload values leaked into errors/events).
+- The job worker executes it at claim time when an intake registry is
+  injected (production wiring in `jobs.worker.main`): invalid stored
+  payloads — including scheduler templates that bypass API validation —
+  fail terminally as `failed`, not retry-then-dead-letter.
+  **Intentional semantics change** (the one in this item): previously
+  such payloads died as generic transient failures.
+- Acceptance: guard unit tests (valid round-trip, invalid payload,
+  tenant-required, no value leakage); worker integration test
+  (invalid payload -> terminal failed, handler never called);
+  unchanged behaviour for valid jobs.
+
+### #2 Query planner utilities
+- Deterministic query-planning units extracted from the graph:
+  intent routing's sub-query formation and the rewrite node's
+  evidence-gap fallback (empty/same rewrite -> gap-augmented query),
+  as named script workers the graph nodes compose. No behaviour
+  change; existing routing/rewrite tests are the net.
+
+### #3 Deterministic verifier workers
+- Script workers for checks that are currently implicit or scattered:
+  citation/source consistency (every cited source present in the
+  retrieved set), verdict-shape verification (already the critic
+  parser), and source-key normalization (already a worker-internal
+  utility — promoted to its own registered worker if exercised).
+  Wired as advisory/verifying steps in existing handlers; gating
+  behaviour changes only where a check already gates today.
+
+### #4 Ingestion framework
+- The monolithic ingest path decomposed into staged workers
+  (load -> chunk -> embed -> upsert -> activate) registered in code
+  and composed by the ingestion service; staged-namespace atomicity,
+  profile stamping, and tenant routing unchanged. Golden-path ingest
+  and the staged-ingestion tests are the net.
+
+### #5 Conformance promotion + docs/claims
+- Promote the `assert_*` helpers from
+  `tests/unit/test_worker_conformance.py` into an importable
+  `tests/conformance/` package consumed by the kit (tracked since
+  the M7 #5 review; landed ahead of Phase D so overlay repos import
+  rather than copy). Docs truth pass for the library surface;
+  claims additions limited to shipped kernel workers.
+
+## Non-targets (unchanged discipline)
+
+- Overlay application implementations and UI template (Phases D/E) —
+  this repo stays the generic kernel only.
+- Dynamic/YAML-defined agents or pipelines; LLM-chosen routing;
+  tool/credential brokering for workers.
+- Multi-host stores, gateway limiting, streaming, model routing.
+- New env settings without the plumbing checklist (parity test,
+  `.env.example`, validation, docs) in the same PR.
+
+## Risks and guards
+
+- **Over-generalization:** every library worker must be exercised by
+  an existing workflow in the same PR; hypothetical-future-only
+  utilities stay out.
+- **Behaviour drift:** the existing suite (incl. tenant routing,
+  critic routing, LLM-call counts, staged ingestion) is the net;
+  the single intentional change is #1's deterministic intake failure.
+- **God modules:** library workers live in `application/workers.py` /
+  `retrieval/graph_workers.py` / the ingestion package seams, not by
+  growing `workflows.py`/`graph.py` further. (The tracked
+  deployment/onboarding split and execution-layering note from
+  Milestones 6–8 remain carried follow-ups, untouched here.)
+
+## Exit criteria
+
+1. All five items merged as separate PRs; suite + golden-path CI green.
+2. Each kernel worker is exercised by an existing workflow (no
+   dead abstractions), with substitution proven by tests.
+3. Ingestion runs through the staged worker composition with
+   identical namespace/profile behaviour in the golden path.
+4. Docs/claims accurate; freeze lifts for Milestone 10 (Phase D
+   overlay) planning.
