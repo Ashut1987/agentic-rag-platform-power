@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#4 merged in PRs #47–#51, #5 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#5 merged in PRs #47–#52, #6 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -214,6 +214,24 @@
   switches to `[test]`.
 - Acceptance: clean-venv `[test]` install collects (no import errors) and
   passes the suite; `[dev]` behaviour unchanged.
+- **Implemented (item #6 PR):** extras are additive, so the base
+  dynamic dependencies now read the generated `requirements-api.txt`
+  (slim set; Docker unaffected — images install requirements files
+  and this package `--no-deps`); `[dev]` regains the denylist
+  packages (streamlit/sentence-transformers/langchain-huggingface)
+  plus all dev tools, so `.[dev]` installs are unchanged; `[test]`
+  = slim base + quality-job tooling (pytest/ruff/bandit/build).
+  CI quality job switched to `.[test]` (cache path +=
+  requirements-api.txt); security/release stay on `.[dev]`.
+  Suite adjustments for lean envs: Streamlit AppTest case skips
+  without streamlit; the lazy-embeddings test injects a fake
+  `langchain_huggingface` module so its coverage runs everywhere.
+  Verified in a clean venv: `.[test]` install has no
+  torch/streamlit/sentence-transformers, suite passes (332 passed,
+  UI case skipped), bandit + `pip check` clean, wheel metadata
+  carries the full stack only under `extra == "dev"`. Golden-path
+  host install (`pip install -e .`, slim base) verified by CI
+  golden path on this PR.
 
 ### #7 Graph DB churn + bounded caches
 - Cache one `AppDbStore` per graph (init once) instead of constructing +

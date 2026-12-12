@@ -1,5 +1,7 @@
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -338,10 +340,12 @@ class LazyEmbeddingsTests(unittest.TestCase):
             constructed.append(kwargs)
             return FakeDelegate()
 
-        with patch(
-            "langchain_huggingface.HuggingFaceEmbeddings",
-            side_effect=fake_factory,
-        ):
+        # Inject a fake langchain_huggingface module so this test runs
+        # in lean [test] installs too (Milestone 11 #6): the lazy loader
+        # imports it at first use, wherever it resolves from.
+        fake_module = types.ModuleType("langchain_huggingface")
+        fake_module.HuggingFaceEmbeddings = fake_factory
+        with patch.dict(sys.modules, {"langchain_huggingface": fake_module}):
             embeddings = LazyHuggingFaceEmbeddings(model_name="fake-model")
             self.assertEqual(constructed, [])
             self.assertFalse(embeddings.is_loaded)
