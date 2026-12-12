@@ -56,6 +56,11 @@ class PlatformSettings:
     job_payload_retention_days: int = 7
     rate_limit_requests_per_minute: int = 0
     rate_limit_store: str = "memory"
+    # Milestone 11 #9: honour X-Forwarded-For for the login per-IP
+    # throttle only behind a documented proxy deployment (the proxy
+    # must overwrite, not append, the header). Default off: the
+    # socket peer is the client identity.
+    auth_trust_proxy_headers: bool = False
     # Soft per-tenant daily token cap (Milestone 6 #5b): 0 disables.
     # Measured in reported tokens (in+out) per UTC day; unmeasured rows
     # (endpoint reported no usage) are surfaced separately and never
@@ -205,6 +210,7 @@ class PlatformSettings:
             job_payload_retention_days=int(os.getenv("JOB_PAYLOAD_RETENTION_DAYS", "7")),
             rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "0")),
             rate_limit_store=os.getenv("RATE_LIMIT_STORE", "memory"),
+            auth_trust_proxy_headers=_env_bool("AUTH_TRUST_PROXY_HEADERS", False),
             tenant_daily_token_cap=int(os.getenv("TENANT_DAILY_TOKEN_CAP", "0")),
             job_deadline_seconds=int(os.getenv("JOB_DEADLINE_SECONDS", "0")),
             job_token_budget=int(os.getenv("JOB_TOKEN_BUDGET", "0")),

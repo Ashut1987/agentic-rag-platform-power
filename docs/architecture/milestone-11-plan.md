@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#7 merged in PRs #47–#54, #8 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#8 merged in PRs #47–#55, #9 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -283,6 +283,21 @@
 - Acceptance: credential-stuffing simulation (many emails, one IP → 429),
   legitimate lockout unchanged; post-startup logger carries request_id;
   mixed-offset fixture purges correctly.
+- **Implemented (item #9 PR):** login checks per-IP (`login-ip:<ip>`)
+  then per-email on the same limiter store/cap; client IP is the
+  socket peer unless the new `AUTH_TRUST_PROXY_HEADERS` setting
+  (plumbing checklist followed: config + `.env.example` + Compose
+  anchor) opts in to X-Forwarded-For for documented proxy
+  deployments. `_attach_request_id_filter()` import-time mutation
+  replaced by `_configure_request_id_logging()` at lifespan startup
+  (root handlers + existing loggers; later-created loggers carry
+  request_id via root-handler propagation). Job payload/event purge
+  and metrics prune/initialize now parse ISO timestamps to aware
+  datetimes (naive = UTC, unparseable = keep) instead of
+  lexicographic string comparison. Pinned by
+  `test_login_throttle_logging_purge.py` (stuffing simulation,
+  lockout unchanged, trusted-proxy IP selection, post-startup
+  logger, mixed-offset fixtures for both purge paths).
 
 ### #10 Version single-source, lockfile decision, diagram into repo
 - Package version aligns with the release line (`0.3.x`); FastAPI version

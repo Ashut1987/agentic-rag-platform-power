@@ -54,15 +54,24 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
-def _attach_request_id_filter() -> None:
+def _configure_request_id_logging() -> None:
+    """Attach RequestIdFilter at lifespan startup (Milestone 11 #9).
+
+    Root handlers are filtered so loggers created after startup also
+    carry request_id (their records propagate through root handlers);
+    existing loggers are attached too. Replaces the import-time
+    mutation, which missed later-created loggers.
+    """
+
+    def _ensure(target) -> None:
+        if not any(isinstance(existing, RequestIdFilter) for existing in target.filters):
+            target.addFilter(RequestIdFilter())
+
+    for handler in list(logging.getLogger().handlers):
+        _ensure(handler)
     for candidate in list(logging.Logger.manager.loggerDict.values()):
-        if isinstance(candidate, logging.Logger) and not any(
-            isinstance(existing, RequestIdFilter) for existing in candidate.filters
-        ):
-            candidate.addFilter(RequestIdFilter())
-
-
-_attach_request_id_filter()
+        if isinstance(candidate, logging.Logger):
+            _ensure(candidate)
 
 
 async def _prune_loop() -> None:
@@ -112,7 +121,7 @@ async def lifespan(application: FastAPI):
             "MONITORING_API_KEY is not set; monitoring endpoints are unauthenticated "
             "(acceptable only for loopback-local development)."
         )
-    _attach_request_id_filter()
+    _configure_request_id_logging()
     prune_task = asyncio.create_task(_prune_loop())
     try:
         yield
@@ -397,14 +406,34 @@ def _auth_service_or_503() -> AuthService:
     return AuthService(settings)
 
 
+def _client_ip(request, settings) -> str:
+    """Client identity for throttling (Milestone 11 #9).
+
+    Socket peer by default; X-Forwarded-For (first hop) only when
+    AUTH_TRUST_PROXY_HEADERS is set for a documented proxy deployment
+    whose proxy overwrites the header.
+    """
+    if getattr(settings, "auth_trust_proxy_headers", False) and request is not None:
+        forwarded = request.headers.get("x-forwarded-for") if request.headers else None
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    client = getattr(request, "client", None) if request is not None else None
+    return client.host if client is not None else "unknown"
+
+
 @app.post("/auth/login", response_model=TokenResponse)
-def login(payload: LoginRequest):
+def login(payload: LoginRequest, request: Request = None):  # type: ignore[assignment]
     settings = load_settings()
     limit = settings.rate_limit_requests_per_minute
-    if limit > 0 and not _get_limiter(settings).allow(
-        f"login:{payload.email.lower()}", min(limit, 10)
-    ):
-        raise HTTPException(status_code=429, detail="Too many login attempts.")
+    if limit > 0:
+        limiter = _get_limiter(settings)
+        # Per-IP first (credential stuffing rotates emails from one IP),
+        # then the pre-existing per-email lockout — both on the same
+        # limiter store, same cap.
+        if not limiter.allow(f"login-ip:{_client_ip(request, settings)}", min(limit, 10)):
+            raise HTTPException(status_code=429, detail="Too many login attempts.")
+        if not limiter.allow(f"login:{payload.email.lower()}", min(limit, 10)):
+            raise HTTPException(status_code=429, detail="Too many login attempts.")
     try:
         return _auth_service_or_503().authenticate_password(payload.email, payload.password)
     except ValueError as error:
