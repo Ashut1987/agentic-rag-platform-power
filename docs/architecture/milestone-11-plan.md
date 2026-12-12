@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#3 merged in PRs #47–#50, #4 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#4 merged in PRs #47–#51, #5 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -191,6 +191,21 @@
   if sustained duration exceeds ~10 min.
 - Acceptance: baseline above plus a post-#3 measurement recorded;
   no timeout changes in this milestone without evidence.
+- **Implemented (item #5 PR — duration log):** completed-run
+  durations (all successful, timeout 30 min unchanged):
+
+  | Window | Runs | Duration range |
+  |---|---|---|
+  | Pre-M11 baseline (at draft, 2026-12-11) | last 8 | 4.0–5.2 min |
+  | M11 #1 requirements gen (PR #47 head) | 1 | 3.8 min |
+  | M11 #2 run_worker move (PR #48 head + merge) | 2 | 4.4 / 4.3 min |
+  | M11 #3a deployment split (PR #49 head + merge) | 2 | 4.2 / 4.2 min |
+  | M11 #3b onboarding split (PR #50 head + merge) | 2 | 3.7 / 3.9 min |
+
+  Post-#3 measurements sit inside (slightly below) the baseline
+  band — the refactors introduced no golden-path regression; no
+  timeout change made. Sustained watch continues under ongoing CI
+  hygiene (investigate only if sustained > ~10 min).
 
 ### #6 Lean test extras (after #1)
 - Add a `[test]` extras set mirroring the torch-free API requirements plus
