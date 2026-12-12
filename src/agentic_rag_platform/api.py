@@ -3,6 +3,7 @@ import contextvars
 import hashlib
 import hmac
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from typing import List, Literal, Optional
@@ -284,21 +285,29 @@ def get_principal(request: Request) -> Principal:
 
 _rate_limiter = RateLimiter()
 _sqlite_limiters: dict = {}
+# Limiter cache guard (Milestone 11 #7): locked + FIFO-bounded; keys are
+# per app-DB file / Postgres DSN and tiny in practice. Eviction drops
+# the limiter object; the next acquire lazily recreates it.
+_LIMITER_CACHE_LOCK = threading.Lock()
+_MAX_LIMITER_CACHE_ENTRIES = 16
 
 
 def _get_limiter(settings) -> object:
     store = getattr(settings, "rate_limit_store", "memory")
     if store == "sqlite":
         key = str(settings.app_db_file)
-        if key not in _sqlite_limiters:
-            _sqlite_limiters[key] = SqliteRateLimiter(settings.app_db_file)
-        return _sqlite_limiters[key]
-    if store == "postgres":
+        factory = lambda: SqliteRateLimiter(settings.app_db_file)  # noqa: E731
+    elif store == "postgres":
         key = f"postgres:{settings.postgres_dsn}"
+        factory = lambda: PostgresRateLimiter(settings.postgres_dsn)  # noqa: E731
+    else:
+        return _rate_limiter
+    with _LIMITER_CACHE_LOCK:
         if key not in _sqlite_limiters:
-            _sqlite_limiters[key] = PostgresRateLimiter(settings.postgres_dsn)
+            _sqlite_limiters[key] = factory()
+            while len(_sqlite_limiters) > _MAX_LIMITER_CACHE_ENTRIES:
+                _sqlite_limiters.pop(next(iter(_sqlite_limiters)))
         return _sqlite_limiters[key]
-    return _rate_limiter
 
 
 def require_scopes(*scopes: str):

@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#5 merged in PRs #47–#52, #6 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#6 merged in PRs #47–#53, #7 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -240,6 +240,16 @@
   (simple caps; values are per-tenant/per-DSN and small).
 - Acceptance: init-call-count test (once per graph), concurrent tenant
   resolution test, eviction observationally neutral (lazy reload).
+- **Implemented (item #7 PR):** graph caches one `AppDbStore` per
+  instance (`_app_store()`, init_db once; reads still hit the DB per
+  call so profile/corpus freshness is preserved); tenant
+  service/embeddings caches are guarded by one RLock and FIFO-capped
+  (32 services / 8 embeddings); `api._sqlite_limiters` is locked and
+  capped at 16 entries. Eviction only drops the cached object —
+  next use lazily rebuilds. Pinned by
+  `test_graph_cache_bounds.py` (init-once counting, 16-thread
+  concurrent resolution returning one service/limiter, eviction
+  rebuild with correct namespace/profile).
 
 ### #8 Legacy job scopes fail closed (intentional behaviour change)
 - Remove the `{"*"}` fallback for jobs with empty persisted scopes in

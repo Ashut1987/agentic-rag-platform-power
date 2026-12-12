@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
@@ -34,6 +35,13 @@ from .service import RetrievalService, RetrievedChunk
 
 load_dotenv()
 logger = logging.getLogger(__name__)
+
+# Per-graph tenant caches (Milestone 11 #7): bounded FIFO + one lock
+# for every graph instance (service/embeddings dicts are per-instance
+# attributes; the lock only guards their mutation).
+_TENANT_CACHE_LOCK = threading.RLock()
+_MAX_TENANT_SERVICES = 32
+_MAX_TENANT_EMBEDDINGS = 8
 
 
 class GraphState(TypedDict, total=False):
@@ -245,52 +253,72 @@ class ProductionAgentGraph:
             self.retrieval_service = service
         return service
 
+    def _app_store(self) -> AppDbStore:
+        """One AppDbStore per graph, initialized once (Milestone 11 #7).
+
+        Previously every retrieval/rerank invocation constructed a
+        store and ran init_db(). Reads on the cached store still hit
+        the DB per call, so tenant profile/corpus changes stay live.
+        """
+        store = getattr(self, "_cached_app_store", None)
+        if store is None:
+            store = AppDbStore(self.settings.app_db_file)
+            store.init_db()
+            self._cached_app_store = store
+        return store
+
     def _service_for_state(self, state: GraphState) -> RetrievalService:
         """Resolve the default or per-tenant RetrievalService for this state.
 
         Tenant routing (M4c): tenant profile from the app DB (fallback:
         deployment default), embeddings cached per profile, namespace
         derived from the tenant slug, active corpus from the DB manifest.
+        Caches are locked and FIFO-bounded (Milestone 11 #7); eviction
+        only drops the cached object — the next call lazily rebuilds.
         """
         tenant_id = state.get("tenant_id")
         tenant_slug = state.get("tenant_slug")
         if not tenant_id or not tenant_slug:
             return self._retrieval_service()
 
-        services = getattr(self, "_tenant_services", None)
-        if services is None:
-            services = {}
-            self._tenant_services = services
+        with _TENANT_CACHE_LOCK:
+            services = getattr(self, "_tenant_services", None)
+            if services is None:
+                services = {}
+                self._tenant_services = services
 
-        app_store = AppDbStore(self.settings.app_db_file)
-        app_store.init_db()
-        profile_name = (
-            app_store.get_tenant_profile_name(tenant_id) or self.settings.retrieval_profile
-        )
-        profile = load_profile_by_name(self.settings, profile_name)
-        key = (tenant_id, profile.profile_id)
-        if key not in services:
-            default_profile = getattr(self, "retrieval_profile", None)
-            if default_profile is not None and profile.profile_id == default_profile.profile_id:
-                embeddings = self.embeddings
-            else:
-                embeddings_cache = getattr(self, "_tenant_embeddings", None)
-                if embeddings_cache is None:
-                    embeddings_cache = {}
-                    self._tenant_embeddings = embeddings_cache
-                if profile.profile_id not in embeddings_cache:
-                    embeddings_cache[profile.profile_id] = build_embedding_provider(profile)
-                embeddings = embeddings_cache[profile.profile_id]
-            services[key] = RetrievalService(
-                vector_store=self.vector_store,
-                embeddings=embeddings,
-                active_namespace_store=TenantActiveNamespaceStore(
-                    app_store, tenant_id, profile.profile_id
-                ),
-                namespace=tenant_namespace(self.settings.pinecone_namespace, tenant_slug),
-                profile=profile,
+            app_store = self._app_store()
+            profile_name = (
+                app_store.get_tenant_profile_name(tenant_id) or self.settings.retrieval_profile
             )
-        return services[key]
+            profile = load_profile_by_name(self.settings, profile_name)
+            key = (tenant_id, profile.profile_id)
+            if key not in services:
+                default_profile = getattr(self, "retrieval_profile", None)
+                if default_profile is not None and profile.profile_id == default_profile.profile_id:
+                    embeddings = self.embeddings
+                else:
+                    embeddings_cache = getattr(self, "_tenant_embeddings", None)
+                    if embeddings_cache is None:
+                        embeddings_cache = {}
+                        self._tenant_embeddings = embeddings_cache
+                    if profile.profile_id not in embeddings_cache:
+                        embeddings_cache[profile.profile_id] = build_embedding_provider(profile)
+                        while len(embeddings_cache) > _MAX_TENANT_EMBEDDINGS:
+                            embeddings_cache.pop(next(iter(embeddings_cache)))
+                    embeddings = embeddings_cache[profile.profile_id]
+                services[key] = RetrievalService(
+                    vector_store=self.vector_store,
+                    embeddings=embeddings,
+                    active_namespace_store=TenantActiveNamespaceStore(
+                        app_store, tenant_id, profile.profile_id
+                    ),
+                    namespace=tenant_namespace(self.settings.pinecone_namespace, tenant_slug),
+                    profile=profile,
+                )
+                while len(services) > _MAX_TENANT_SERVICES:
+                    services.pop(next(iter(services)))
+            return services[key]
 
     async def retrieval_node(self, state: GraphState) -> Dict[str, Any]:
         chunks = await self._service_for_state(state).retrieve(
