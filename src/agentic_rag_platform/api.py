@@ -6,6 +6,8 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager, suppress
+from importlib import metadata
+from pathlib import Path
 from typing import List, Literal, Optional
 from uuid import uuid4
 
@@ -131,10 +133,27 @@ async def lifespan(application: FastAPI):
             await prune_task
 
 
+def _package_version() -> str:
+    """Single version source (Milestone 11 #10): installed distribution
+    metadata, falling back to pyproject.toml when running uninstalled
+    from a source tree. No hardcoded API version string to drift."""
+    try:
+        return metadata.version("agentic-rag-platform")
+    except metadata.PackageNotFoundError:
+        pass
+    try:
+        import tomllib
+
+        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+        return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
+    except Exception:  # noqa: BLE001 - version display must never break startup
+        return "0.0.0+unknown"
+
+
 app = FastAPI(
     title="Agentic RAG Core Gateway API",
     description="API for the local Agentic RAG document assistant.",
-    version="1.2.0",
+    version=_package_version(),
     lifespan=lifespan,
 )
 

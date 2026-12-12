@@ -35,11 +35,56 @@ pilot offer with a measured go/no-go gate.
 
 ```mermaid
 flowchart LR
-    A[Intake<br/>UI · API · Schedule] --> B[Orchestrator<br/>Route · Budget · Track]
-    B --> C[Workers<br/>Script · Model · LLM · Tools]
-    C --> D[Verify<br/>Citations · Critic · Audit]
-    D --> E[Operate<br/>Monitor · Tokens · Evidence]
+  subgraph Intake["Intake"]
+    UI["Streamlit UI<br/>login-gated chat"]
+    Clients["API clients<br/>typed tasks"]
+    Sched["Scheduler<br/>cron materialisation"]
+  end
+  subgraph API["API (FastAPI)"]
+    Auth["Auth: scopes + tenant<br/>rate limits (per-IP and per-email)"]
+    Submit["Submit sync / async<br/>idempotency + budgets"]
+  end
+  subgraph Core["Kernel orchestration"]
+    Disp["Dispatcher<br/>task x stake routing"]
+    Worker["JobWorker<br/>lease / heartbeat claims"]
+    Registry["Workflow registry<br/>code-only registration"]
+    Workers["Workers: script / model / LLM / hybrid<br/>timeout + retry governance"]
+    Gen["Generator + schema-bound critic<br/>citations verified"]
+  end
+  subgraph Ports["Ports and adapters"]
+    VS[("VectorStore<br/>pgvector / Pinecone")]
+    EMB["Embeddings<br/>ONNX default"]
+    LLM["LLM endpoint<br/>OpenAI-compatible"]
+    RR["Reranker<br/>lexical / ONNX / cross-encoder"]
+  end
+  subgraph Stores["App DB"]
+    Jobs[("Jobs + job_events audit")]
+    Tenants[("Tenants / users / keys")]
+    Tele[("Telemetry + token usage")]
+  end
+  Eval["Offline evaluation + evidence pack<br/>Recall@k / MRR / nDCG"]
+
+  UI --> Auth
+  Clients --> Auth
+  Auth --> Submit
+  Submit --> Jobs
+  Sched --> Jobs
+  Jobs --> Worker
+  Worker --> Disp
+  Disp --> Registry
+  Registry --> Workers
+  Workers --> Gen
+  Workers -->|retrieve| VS
+  Workers --> EMB
+  Workers --> LLM
+  Workers --> RR
+  Gen -->|cited answer| Submit
+  Workers --> Tele
+  Eval -.->|golden gate| Registry
 ```
+
+Diagram source: [`docs/assets/architecture.mmd`](./docs/assets/architecture.mmd)
+(identical by test; edit both together).
 
 The kernel ships three document reference pipelines — **retrieve_answer**
 (grounded Q&A with citations), **extract** (unstructured documents to
