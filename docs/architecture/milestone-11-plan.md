@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#2 merged in PRs #47/#48, #3a merged in PR #49, #3b implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#3 merged in PRs #47–#50, #4 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -170,6 +170,15 @@
   #25 closed, or (b) ignores retained with dated re-check evidence
   recorded here and #25 explicitly still open. Never remove on
   hope; never widen the ignore set.
+- **Implemented (item #4 PR — outcome (b)):** re-checked 2026-12-12:
+  PyPI latest orjson is still 3.13.0; OSV ranges for
+  PYSEC-2026-4403/4405/4406 end at `last_affected: 3.13.0` and
+  4404 lists 3.13.0 among affected versions; a bare local
+  `pip-audit` still reports all four IDs (the only other local
+  findings are stale-venv pillow entries that CI's fresh resolve
+  does not hit). Ignores unchanged in both workflows (comment
+  evidence refreshed); #25 remains open with the re-check posted
+  as an issue comment.
 
 ### #5 Golden-path duration record & watch
 - Baseline recorded at plan draft (2026-12-11): last 8 completed
