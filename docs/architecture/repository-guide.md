@@ -10,7 +10,7 @@ boundaries, see the [architecture overview](./overview.md).
 |---|---|
 | `README.md` | Project summary, setup, API examples, shipped scope, supported topologies, and known limits |
 | `NOTICE` | Licence statement (all rights reserved; evaluation viewing welcome) |
-| `pyproject.toml` | Python package metadata, CLI entry points, and tool configuration |
+| `pyproject.toml` | Python package metadata (base deps = generated `requirements-api.txt`; `[dev]` full stack, `[test]` lean torch-free), CLI entry points, and tool configuration |
 | `requirements.txt` | Runtime dependency ranges used by the package and container |
 | `Dockerfile` | Split non-root `api` (torch-free) and `ui` image targets |
 | `config/retrieval-profiles.yaml` | Versioned retrieval-profile registry (`bootstrap-general` default) |

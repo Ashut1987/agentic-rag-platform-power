@@ -80,6 +80,29 @@ class RequirementsParityTests(unittest.TestCase):
             subset = _requirement_lines(root / name)
             self.assertTrue(subset <= full, f"{name} not subset: {sorted(subset - full)}")
 
+    def test_base_deps_come_from_generated_api_subset_and_extras_split(self):
+        """Milestone 11 #6: base dynamic deps read requirements-api.txt;
+        [test] is torch/streamlit-free, [dev] restores the full stack."""
+        import re
+        import tomllib
+
+        root = Path(__file__).resolve().parents[2]
+        data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        dynamic = data["tool"]["setuptools"]["dynamic"]["dependencies"]["file"]
+        self.assertEqual(dynamic, ["requirements-api.txt"])
+
+        def names(extra):
+            found = set()
+            for spec in data["project"]["optional-dependencies"][extra]:
+                match = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", spec)
+                found.add(match.group(1).lower())
+            return found
+
+        full_stack = {"streamlit", "sentence-transformers", "langchain-huggingface"}
+        self.assertFalse(names("test") & full_stack, names("test") & full_stack)
+        self.assertTrue(full_stack <= names("dev"))
+        self.assertTrue({"pytest", "ruff"} <= names("test"))
+
     def test_requirements_api_matches_generator(self):
         """requirements-api.txt is generated (Milestone 11 #1): drift
         between requirements.txt and the committed subset fails here."""

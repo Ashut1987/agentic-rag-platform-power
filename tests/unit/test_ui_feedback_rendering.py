@@ -8,9 +8,15 @@ after repeated questions), and earlier answers lost their sources
 on rerun because they were never stored in chat history.
 """
 
+import importlib.util
 import time
 import unittest
 from pathlib import Path
+
+if importlib.util.find_spec("streamlit") is None:
+    # Lean [test] installs (Milestone 11 #6) are torch/streamlit-free;
+    # this AppTest case only runs where the UI stack is present ([dev]).
+    raise unittest.SkipTest("streamlit not installed (lean [test] install)")
 
 from streamlit.testing.v1 import AppTest
 
