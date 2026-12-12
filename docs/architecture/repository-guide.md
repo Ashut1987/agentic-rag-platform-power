@@ -102,6 +102,7 @@ autonomous agent.
 | `tests/unit/test_tasks.py` | Task schemas, registry routing, workflow outputs, malformed-critic warnings |
 | `tests/unit/test_auth.py` | Password/JWT/OIDC/API-key auth, role scopes, AND scope semantics, job-read gate, fail-closed profile validation, rate limiters |
 | `tests/unit/test_tenant_isolation.py` | Tenant routing, namespace derivation, cross-tenant denial |
+| `tests/unit/test_graph_cache_bounds.py` | One AppDbStore per graph (init once), locked/bounded tenant+limiter caches, concurrent resolution, lazy eviction |
 | `tests/unit/test_jobs.py` | Durable queue: leases, retries, idempotency, cancellation, persisted scopes, worker telemetry |
 | `tests/unit/test_profiles.py` | Profile registry, inheritance, and hard constraints |
 | `tests/unit/test_retrieval_service.py` | Hybrid retrieval, RRF fusion, reranking, parent expansion |
