@@ -49,10 +49,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
       - name: Audit dependency vulnerabilities
-        # TEMPORARY (2026-12-11, tracking #25): orjson 3.13.0 (via pinecone)
-        # has four PYSEC advisories with no fixed release yet. Ignored by
-        # exact ID until upstream ships a fix — remove when pip-audit
-        # passes bare (see #25). Keep in sync with release.yml.
+        # TEMPORARY (tracking #25; re-checked 2026-12-12, M11 #4): orjson
+        # latest release is still 3.13.0 (via pinecone) and all four PYSEC
+        # advisories still affect it (OSV last_affected/versions include
+        # 3.13.0). Ignored by exact ID until upstream ships a fix — remove
+        # when pip-audit passes bare (see #25). Keep in sync with release.yml.
         run: >-
           pip-audit
           --ignore-vuln PYSEC-2026-4403
