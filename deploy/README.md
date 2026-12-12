@@ -106,3 +106,30 @@ prune CLI (dry-run by default, never deletes the active namespace):
 agentic-rag-prune-namespaces            # dry run: lists candidates
 agentic-rag-prune-namespaces --execute  # deletes superseded staging namespaces
 ```
+
+## Dependency locking decision (Milestone 11 #10)
+
+**Decision: keep ranged requirements; no hashed lockfile for now.**
+`requirements.txt` ranges flow into the generated
+`requirements-api.txt` / `requirements-ui.txt` subsets (single
+source of truth, drift-checked in CI). Freshness and CVE response
+come from three mechanisms instead of a lock: (1) the Docker build
+upgrades pip/setuptools/wheel after installing requirements (see
+the `Dockerfile` header — requirements resolution can downgrade
+setuptools, which Trivy flags) and applies Debian security updates
+to the base layer; (2) `pip-audit` runs in CI on every PR (with the
+tracked temporary orjson ignores, issue #25); (3) Dependabot
+proposes dependency updates on a schedule, reviewed like any PR.
+
+A generated hashed lock (e.g. pip-tools/uv output committed for the
+images) was considered and deferred: it would duplicate the
+range-update workflow and add regeneration churn to every
+dependency PR, while the audit/upgrade path above already caught
+the only live drift incidents so far (M8 #5 subset drift is now
+structurally prevented by generation + parity tests).
+
+**Revisit triggers:** a client/regulatory requirement for
+byte-reproducible builds; a transitive-drift incident breaking
+main despite green CI; a supply-chain compromise in the Python
+ecosystem affecting our dependency set; or the requirements
+generator (M11 #1) growing lock emission as a small extension.

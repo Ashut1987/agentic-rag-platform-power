@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#8 merged in PRs #47–#55, #9 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#9 merged in PRs #47–#56, #10 implemented on its branch — final item)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -308,6 +308,17 @@
   in the README architecture section.
 - Acceptance: OpenAPI info version == package version; decision text in
   deploy docs; README renders the diagram.
+- **Implemented (item #10 PR):** version single-sourced in
+  `pyproject.toml` (`0.4.0.dev0` — next release line after v0.3.0;
+  release tags strip `.dev0`); FastAPI `version=` now reads package
+  metadata via `_package_version()` (pyproject fallback when
+  uninstalled), retiring the hardcoded `1.2.0`. Dependency-locking
+  decision recorded in `deploy/README.md`: keep ranges + build-time
+  pip/apt upgrades + pip-audit/Dependabot, hashed lock deferred
+  with explicit revisit triggers. Architecture & I/O diagram
+  committed at `docs/assets/architecture.mmd` and embedded
+  identically in the README (test-pinned). Pin tests in
+  `test_version_single_source.py`.
 
 ## Non-targets (unchanged discipline)
 

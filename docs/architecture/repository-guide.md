@@ -104,6 +104,7 @@ autonomous agent.
 | `tests/unit/test_tenant_isolation.py` | Tenant routing, namespace derivation, cross-tenant denial |
 | `tests/unit/test_graph_cache_bounds.py` | One AppDbStore per graph (init once), locked/bounded tenant+limiter caches, concurrent resolution, lazy eviction |
 | `tests/unit/test_login_throttle_logging_purge.py` | Login per-IP throttle + trusted-proxy IP, lifespan request_id logging, mixed-offset purge comparisons |
+| `tests/unit/test_version_single_source.py` | OpenAPI==package version, README diagram == docs/assets source, lockfile decision present |
 | `tests/unit/test_jobs.py` | Durable queue: leases, retries, idempotency, cancellation, persisted scopes, worker telemetry |
 | `tests/unit/test_profiles.py` | Profile registry, inheritance, and hard constraints |
 | `tests/unit/test_retrieval_service.py` | Hybrid retrieval, RRF fusion, reranking, parent expansion |
@@ -153,7 +154,8 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `deploy/compose.yaml` | Demo profile (`api`/`ui`) and accelerator profile (`api`/`ui`/`worker`/`postgres` pgvector) with full env passthrough and loopback-only ports |
 | `deploy/postgres-init.sql` | Least-privilege roles (`rag_owner`/`rag_app`), pre-provisioned `rate_hits` table |
 | `deploy/postgres-rls.sql` | Row-level security policies for tenant tables |
-| `deploy/README.md` | Deployment overview, profiles, and production caveats |
+| `deploy/README.md` | Deployment overview, profiles, dependency-locking decision, and production caveats |
+| `docs/assets/architecture.mmd` | Canonical architecture & I/O diagram source (embedded identically in README) |
 | `scripts/start-demo.ps1` | Demo-profile first boot (Pinecone + host model server) |
 | `scripts/start-accelerator.ps1` | Accelerator golden-path first boot: forces `DEPLOYMENT_PROFILE=accelerator` + pgvector, defaults rate limiting on, refuses the default Postgres password, seeds the tenant, ingests as owner, applies grants/RLS, starts the stack |
 | `scripts/smoke-accelerator.ps1` | End-to-end accelerator smoke: login → tenant query → async job via worker → tenant telemetry → cross-tenant negatives |
