@@ -79,7 +79,12 @@ class JobEventLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def _enqueue(self, **kwargs):
-        defaults = {"task_type": "retrieve_answer", "payload": dict(PAYLOAD), "tenant_id": "t1"}
+        defaults = {
+            "task_type": "retrieve_answer",
+            "payload": dict(PAYLOAD),
+            "tenant_id": "t1",
+            "scopes": ["tasks:create"],
+        }
         defaults.update(kwargs)
         job, _ = self.store.enqueue(**defaults)
         return job

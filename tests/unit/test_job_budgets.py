@@ -217,6 +217,7 @@ class WorkerDeadlineTests(unittest.IsolatedAsyncioTestCase):
             task_type="retrieve_answer",
             payload={"task_type": "retrieve_answer", "query": "q"},
             tenant_id=tenant_id,
+            scopes=["tasks:create"],
         )
         created = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
         with closing(sqlite3.connect(self.db)) as conn:

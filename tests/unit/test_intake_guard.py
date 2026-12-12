@@ -119,6 +119,7 @@ class WorkerIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             task_type="retrieve_answer",
             payload={"task_type": "retrieve_answer"},  # missing query
             tenant_id="t1",
+            scopes=["tasks:create"],
             max_attempts=3,
         )
         await self._worker(registry).run_once()
@@ -134,6 +135,7 @@ class WorkerIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             task_type="retrieve_answer",
             payload={"task_type": "retrieve_answer", "query": "q?"},
             tenant_id="t1",
+            scopes=["tasks:create"],
         )
         await self._worker(registry).run_once()
         self.assertEqual(self.store.get(job.id).status, "succeeded")

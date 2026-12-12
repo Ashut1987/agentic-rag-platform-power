@@ -245,9 +245,11 @@ class JobWorker:
             tenant_id=job.tenant_id,
             tenant_slug=job.tenant_slug,
             roles=[],
-            # Scopes recorded at enqueue time; "*" only for legacy rows
-            # enqueued before scope persistence (empty list).
-            scopes=set(job.scopes) if job.scopes else {"*"},
+            # Scopes recorded at enqueue time, exactly as persisted.
+            # Empty stays empty (Milestone 11 #8): legacy rows enqueued
+            # before scope persistence are denied at the worker gate in
+            # run_once instead of executing with an inferred wildcard.
+            scopes=set(job.scopes),
             auth_type="job",
         )
 
@@ -331,6 +333,17 @@ class JobWorker:
                         "Daily token budget exceeded for this tenant.", status_code=429
                     )
             principal = self._principal_for(job)
+            if job.tenant_id and not job.scopes:
+                # Fail closed (Milestone 11 #8): a tenant job with no
+                # recorded scopes predates scope persistence. Never
+                # backfill authority; the submitter must resubmit
+                # through the scoped API path. Deterministic/terminal.
+                raise TaskExecutionError(
+                    "Legacy job has no recorded scopes (enqueued before scope "
+                    "persistence); refusing to execute with inferred authority. "
+                    "Resubmit the task.",
+                    status_code=403,
+                )
             response = None
             stake = None
             if (
