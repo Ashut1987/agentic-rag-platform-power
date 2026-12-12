@@ -22,6 +22,23 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _parse_ts(value: Any) -> Optional[datetime]:
+    """Parse an ISO timestamp for age comparisons (Milestone 11 #9).
+
+    Lexicographic string comparison misorders mixed UTC offsets;
+    parse to an aware datetime instead (naive values assumed UTC).
+    Unparseable values return None (callers treat as not-old/simple
+    keep-data behaviour rather than purging on a guess).
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
 @dataclass(frozen=True)
 class JobRecord:
     id: str
@@ -200,12 +217,18 @@ class JobStore:
         Returns rows scrubbed.
         """
         now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
-        cutoffs: Dict[Optional[int], str] = {}
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        cutoffs: Dict[int, datetime] = {}
 
-        def _cutoff(days: int) -> str:
+        def _cutoff(days: int) -> datetime:
             if days not in cutoffs:
-                cutoffs[days] = (now - timedelta(days=days)).isoformat()
+                cutoffs[days] = now - timedelta(days=days)
             return cutoffs[days]
+
+        def _is_older(finished_at: Any, days: int) -> bool:
+            parsed = _parse_ts(finished_at)
+            return parsed is not None and parsed < _cutoff(days)
 
         with self._connect() as conn:
             retentions: Dict[str, int] = {}
@@ -233,7 +256,7 @@ class JobStore:
             scrub_ids = [
                 row["id"]
                 for row in rows
-                if row["finished_at"] < _cutoff(retentions.get(row["tenant_id"], older_than_days))
+                if _is_older(row["finished_at"], retentions.get(row["tenant_id"], older_than_days))
             ]
             if scrub_ids:
                 cursor = conn.executemany(
@@ -253,8 +276,9 @@ class JobStore:
             event_delete_ids = [
                 row["id"]
                 for row in event_rows
-                if row["finished_at"]
-                < _cutoff(retentions.get(row["tenant_id"], older_than_days) + 30)
+                if _is_older(
+                    row["finished_at"], retentions.get(row["tenant_id"], older_than_days) + 30
+                )
             ]
             if event_delete_ids:
                 conn.executemany(

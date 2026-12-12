@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from ..config import load_settings
 
@@ -25,10 +25,41 @@ def _connect(path: Optional[Path] = None) -> sqlite3.Connection:
     return connection
 
 
-def _prune(connection: sqlite3.Connection, retention_days: int = RETENTION_DAYS) -> int:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
-    cursor = connection.execute("DELETE FROM request_metrics WHERE occurred_at < ?", (cutoff,))
+def _parse_ts(value: Any) -> Optional[datetime]:
+    """Parse an ISO timestamp for age comparisons (Milestone 11 #9).
+
+    Lexicographic string comparison misorders mixed UTC offsets;
+    parse to an aware datetime instead (naive assumed UTC).
+    Unparseable values return None (treated as not-old: keep data).
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+def _delete_older_than(connection: sqlite3.Connection, cutoff: datetime) -> int:
+    rows = connection.execute("SELECT request_id, occurred_at FROM request_metrics").fetchall()
+    old_ids = [
+        row["request_id"]
+        for row in rows
+        if (parsed := _parse_ts(row["occurred_at"])) is not None and parsed < cutoff
+    ]
+    if not old_ids:
+        return 0
+    cursor = connection.executemany(
+        "DELETE FROM request_metrics WHERE request_id = ?",
+        [(request_id,) for request_id in old_ids],
+    )
     return cursor.rowcount
+
+
+def _prune(connection: sqlite3.Connection, retention_days: int = RETENTION_DAYS) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    return _delete_older_than(connection, cutoff)
 
 
 def prune_metrics(path: Optional[Path] = None, retention_days: int = RETENTION_DAYS) -> int:
@@ -52,7 +83,7 @@ def _ensure_columns(connection) -> None:
 
 
 def initialize_metrics_store(path: Optional[Path] = None) -> None:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)).isoformat()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
     with closing(_connect(path)) as connection:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute(
@@ -85,7 +116,7 @@ def initialize_metrics_store(path: Optional[Path] = None) -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_request_metrics_tenant ON request_metrics(tenant_id)"
         )
-        connection.execute("DELETE FROM request_metrics WHERE occurred_at < ?", (cutoff,))
+        _delete_older_than(connection, cutoff)
         connection.commit()
 
 
