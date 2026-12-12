@@ -64,9 +64,8 @@ class LoginIpThrottleTests(unittest.TestCase):
         self.addCleanup(auth_patcher.stop)
 
     def _attempt(self, email, ip="203.0.113.7"):
-        payload = api.LoginRequest(
-            email=email, password="wrong-password"
-        )  # pragma: allowlist secret
+        wrong_password = "wrong-password"  # pragma: allowlist secret
+        payload = api.LoginRequest(email=email, password=wrong_password)
         return api.login(payload, _fake_request(ip))
 
     def test_many_emails_one_ip_throttled(self):
