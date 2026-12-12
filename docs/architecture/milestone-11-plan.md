@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#2 merged in PRs #47/#48, #3a implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#2 merged in PRs #47/#48, #3a merged in PR #49, #3b implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -143,6 +143,16 @@
   submodules (`deployment_smoke._http_json`,
   `deployment_compose.run_compose`) — test wiring only, all import
   paths unchanged. Onboarding half follows as 3b.
+- **Implemented 3b (item #3 second PR, onboarding half):**
+  `onboarding.py` (552 → ~160 lines) is now a facade re-exporting
+  `onboarding_stages` (config/ledger/stages, ~330) and
+  `onboarding_evidence` (~120; former `OnboardRun._evidence_pack`
+  body moved verbatim apart from the `self`→`run` receiver rename,
+  delegated to from the class). All other top-level definitions
+  verified byte-identical (AST comparison); `run_onboard`, `main`,
+  and the `agentic-rag-onboard` entry point unchanged. Facade
+  identity + CLI pinned by `test_onboarding_facade.py`. Item #3
+  complete with 3b.
 
 ### #4 Re-check orjson pip-audit ignores (issue #25)
 - Temporary exact-ID ignores (`PYSEC-2026-4403..4406`) live in
