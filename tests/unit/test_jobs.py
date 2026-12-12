@@ -203,6 +203,46 @@ class JobWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(registry.calls), 1)
         self.assertIsInstance(registry.calls[0][0], RetrieveAnswerTask)
 
+    async def test_legacy_tenant_job_without_scopes_fails_closed(self):
+        # Milestone 11 #8: tenant rows enqueued before scope persistence
+        # (empty scopes) must be denied deterministically — handler
+        # never called, no inferred wildcard authority.
+        registry = FakeRegistry(["ok"])
+        job, _ = self.store.enqueue(
+            task_type="retrieve_answer",
+            payload=dict(PAYLOAD),
+            tenant_id="t1",
+            tenant_slug="acme",
+        )
+        worker = self._worker(registry)
+
+        self.assertTrue(await worker.run_once())
+
+        record = self.store.get(job.id)
+        self.assertEqual(record.status, "failed")
+        self.assertEqual(registry.calls, [])
+        self.assertIn("403", record.error or "")
+        self.assertIn("no recorded scopes", record.error or "")
+
+    async def test_modern_tenant_job_with_scopes_still_executes(self):
+        registry = FakeRegistry(["ok"])
+        job, _ = self.store.enqueue(
+            task_type="retrieve_answer",
+            payload=dict(PAYLOAD),
+            tenant_id="t1",
+            tenant_slug="acme",
+            scopes=["tasks:create"],
+        )
+        worker = self._worker(registry)
+
+        self.assertTrue(await worker.run_once())
+
+        record = self.store.get(job.id)
+        self.assertEqual(record.status, "succeeded")
+        self.assertEqual(len(registry.calls), 1)
+        principal = registry.calls[0][1]
+        self.assertEqual(principal.scopes, {"tasks:create"})
+
     async def test_worker_records_token_telemetry(self):
         from agentic_rag_platform.storage.request_metrics import read_dashboard_metrics
 

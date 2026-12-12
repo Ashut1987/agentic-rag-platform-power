@@ -152,7 +152,11 @@ class WorkerAlertIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stall_and_spike_detected_before_reap(self):
         job, _ = self.store.enqueue(
-            task_type="retrieve_answer", payload=dict(PAYLOAD), tenant_id="t1", max_attempts=3
+            task_type="retrieve_answer",
+            payload=dict(PAYLOAD),
+            tenant_id="t1",
+            scopes=["tasks:create"],
+            max_attempts=3,
         )
         self.store.claim_one("w-other", lease_seconds=-1)
         expired = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()

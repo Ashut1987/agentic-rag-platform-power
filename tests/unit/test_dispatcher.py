@@ -123,7 +123,10 @@ class WorkerRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     def _enqueue(self, tenant):
         job, _ = self.store.enqueue(
-            task_type="retrieve_answer", payload=dict(PAYLOAD), tenant_id=tenant.id
+            task_type="retrieve_answer",
+            payload=dict(PAYLOAD),
+            tenant_id=tenant.id,
+            scopes=["tasks:create"],
         )
         return job
 

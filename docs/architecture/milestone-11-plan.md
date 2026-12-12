@@ -1,6 +1,6 @@
 # Milestone 11 — Behaviour-Preserving Refactor & Carried Follow-ups
 
-- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#6 merged in PRs #47–#53, #7 implemented on its branch)
+- Status: **In progress** (drafted 2026-12-11 from user scope, after Milestone 10 merged in PRs #40–#43 and v0.3.0 released; UAT fix PR #45 merged; hardening batch #6–#10 added by external review; items #1–#7 merged in PRs #47–#54, #8 implemented on its branch)
 - Baseline: `main` @ `3b2c692` (324 unit tests green: 323 + UAT feedback-rendering regression)
 - Target: clear the carried refactor/maintenance follow-ups from
   Milestones 6–9 with **zero behaviour change**: single-source
@@ -259,6 +259,19 @@
   resubmission; no silent backfill of authority.
 - Acceptance: legacy-row test (denied, handler never called); modern rows
   unchanged; fallback removed entirely (not toggled).
+- **Implemented (item #8 PR — intentional behaviour change):**
+  `{"*"}` fallback removed from `JobWorker._principal_for` (empty
+  stays empty); the worker now denies tenant jobs with no recorded
+  scopes deterministically (TaskExecutionError 403, terminal
+  `failed` + `step_failed` event, handler never called) before
+  stake/budget/executor paths. **Release note for the next version
+  must state: queued legacy jobs enqueued before scope persistence
+  will fail with 403 and must be resubmitted through the scoped API
+  path; no authority is backfilled.** Existing tests that enqueued
+  tenant jobs without scopes now persist `["tasks:create"]`
+  (simulating the real submit path) in budgets/dispatcher/
+  intake/events/health suites; demo (tenant-less) jobs and
+  scheduler-materialised jobs (DEFAULT_SCOPES) are unaffected.
 
 ### #9 Login IP throttle + logging/timestamp nits (intentional where stated)
 - `/auth/login` requires both the existing per-email limit and a per-IP
