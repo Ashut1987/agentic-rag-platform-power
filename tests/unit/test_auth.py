@@ -61,6 +61,44 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(principal.roles, ["owner"])
         self.assertEqual(principal.auth_type, "jwt")
 
+    def test_maintainer_role_is_ingestor_plus_monitor_read(self):
+        self.assertEqual(
+            ROLE_SCOPES["maintainer"],
+            ROLE_SCOPES["ingestor"] | {"monitor:read"},
+        )
+        user = self.service.store.create_user(
+            "maintainer@acme.test", hash_password("maintainer-password")
+        )
+        self.service.store.set_membership(user.id, self.tenant.id, "maintainer")
+        pair = self.service.authenticate_password("maintainer@acme.test", "maintainer-password")
+        principal = self.service.principal_from_bearer(pair["access_token"])
+
+        self.assertEqual(principal.roles, ["maintainer"])
+        self.assertEqual(
+            principal.scopes,
+            {"tasks:create", "tasks:read", "jobs:cancel", "tenants:ingest", "monitor:read"},
+        )
+
+    def test_issue_session_mints_working_pair(self):
+        pair = self.service.issue_session(self.user)
+
+        principal = self.service.principal_from_bearer(pair["access_token"])
+        self.assertEqual(principal.email, "owner@acme.test")
+        rotated = self.service.refresh(pair["refresh_token"])
+        self.assertNotEqual(rotated["refresh_token"], pair["refresh_token"])
+
+    def test_issue_session_rejects_inactive_user(self):
+        from dataclasses import replace
+
+        inactive = replace(self.user, is_active=False)
+        with self.assertRaises(ValueError):
+            self.service.issue_session(inactive)
+
+    def test_issue_session_rejected_in_oidc_mode(self):
+        oidc_service = AuthService(_settings(self._tmp.name, mode="oidc"))
+        with self.assertRaises(ValueError):
+            oidc_service.issue_session(self.user)
+
     def test_wrong_password_rejected(self):
         with self.assertRaises(ValueError):
             self.service.authenticate_password("owner@acme.test", "wrong")
