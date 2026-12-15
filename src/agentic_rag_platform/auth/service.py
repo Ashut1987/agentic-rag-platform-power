@@ -89,6 +89,26 @@ class AuthService:
             "user_id": user.id,
         }
 
+    def issue_session(self, user: UserRecord) -> Dict[str, Any]:
+        """Mint an access+refresh pair for an already-authenticated user.
+
+        Public issuance path for embedding applications that run their own
+        login UI or OIDC callback and provision/link users via the store:
+        they verify credentials externally, then call this to obtain the
+        kernel session pair. Password login remains the in-kernel path;
+        this method never checks credentials and must only be called
+        after external authentication succeeded. Kernel-issued JWTs are
+        only accepted in local/hybrid modes, so issuance is restricted
+        to those modes (mirroring password login).
+        """
+        if self.auth_mode not in ("local", "hybrid"):
+            raise ValueError("Session issuance is disabled for this deployment's auth mode.")
+        if not user.is_active:
+            raise ValueError("Cannot issue a session for an inactive user.")
+        pair = self._issue_pair(user)
+        self.store.audit("auth.session_issued", user_id=user.id)
+        return pair
+
     def authenticate_password(self, email: str, password: str) -> Dict[str, Any]:
         if self.auth_mode not in ("local", "hybrid"):
             raise ValueError("Password login is disabled for this deployment's auth mode.")

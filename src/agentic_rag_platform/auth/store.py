@@ -22,11 +22,19 @@ _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 # Closed role enum + least-privilege scope mapping (Milestone 5 G3).
 # owner/admin keep tenant-wide "*" by design; every other role is scoped.
-VALID_ROLES = {"owner", "admin", "ingestor", "reader", "monitor"}
+VALID_ROLES = {"owner", "admin", "ingestor", "maintainer", "reader", "monitor"}
 ROLE_SCOPES: Dict[str, set] = {
     "owner": {"*"},
     "admin": {"*"},
     "ingestor": {"tasks:create", "tasks:read", "jobs:cancel", "tenants:ingest"},
+    # maintainer = ingestor + monitor:read (pilot operations role).
+    "maintainer": {
+        "tasks:create",
+        "tasks:read",
+        "jobs:cancel",
+        "tenants:ingest",
+        "monitor:read",
+    },
     "reader": {"tasks:create", "tasks:read", "jobs:read"},
     "monitor": {"monitor:read", "tasks:read"},
 }
