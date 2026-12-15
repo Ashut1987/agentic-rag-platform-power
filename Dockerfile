@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     && python -m pip install --retries 5 --timeout 120 -r requirements-ui.txt \
     && python -m pip install --retries 5 --timeout 120 --upgrade \
         "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
-    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
+    && rm -f /usr/local/lib/python*/site-packages/pip/_vendor/bom.cdx.json
 
 COPY src ./src
 
@@ -60,7 +60,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     && python -m pip install --retries 5 --timeout 120 -r requirements-api.txt \
     && python -m pip install --retries 5 --timeout 120 --upgrade \
         "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
-    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
+    && rm -f /usr/local/lib/python*/site-packages/pip/_vendor/bom.cdx.json
 
 COPY pyproject.toml README.md requirements.txt ./
 COPY config ./config
