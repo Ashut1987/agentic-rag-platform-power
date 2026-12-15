@@ -89,13 +89,14 @@ code runs; no doc calls a shipped feature "future work".
 JWT/OIDC principals and the worker principal currently receive blanket
 `scopes={"*"}`; only API keys are scoped. Membership roles are free text.
 
-- Closed role enum validated at write time: `owner`, `admin`, `ingestor`, `reader`, `monitor`.
+- Closed role enum validated at write time: `owner`, `admin`, `ingestor`, `maintainer`, `reader`, `monitor`.
 - Role→scope mapping (documented, tested):
 
   | Role | Scopes |
   |---|---|
   | owner/admin | `*` (tenant-scoped) |
   | ingestor | `tasks:create`, `tasks:read`, `jobs:cancel`, `tenants:ingest` |
+  | maintainer | `tasks:create`, `tasks:read`, `jobs:cancel`, `tenants:ingest`, `monitor:read` (ingestor + monitor:read) |
   | reader | `tasks:create`, `tasks:read`, `jobs:read` |
   | monitor | `monitor:read`, `tasks:read` |
 

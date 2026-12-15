@@ -12,6 +12,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # All github/codeql-action steps (init/analyze/...) must share one
+    # version — mixed versions fail CodeQL with a configuration error,
+    # so Dependabot must bump them in a single grouped PR.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
   - package-ecosystem: docker
     directory: /
     schedule:

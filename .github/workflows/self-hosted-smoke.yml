@@ -1,0 +1,80 @@
+name: Self-hosted smoke test
+
+# Manual trigger only: these jobs run on a personal self-hosted runner
+# (ephemeral Linux Docker container on a Windows laptop). Never add
+# pull_request / pull_request_target triggers here -- untrusted code
+# must not execute on this machine. The runner container mounts the host
+# Docker socket, so job code can drive the host daemon: trusted code only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-hosted-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke test on dell-laptop-linux (Docker)
+    runs-on: [self-hosted, Linux, X64, dell-laptop-linux]
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show runner environment
+        shell: bash
+        run: |
+          echo "Runner: $RUNNER_NAME"
+          echo "Labels: $RUNNER_LABELS"
+          echo "Computer: $(hostname)"
+          echo "User: $(whoami)"
+          uname -a
+          head -3 /etc/os-release
+
+      - name: Check installed tools
+        shell: bash
+        run: |
+          git --version
+          python3 --version
+          pwd
+          ls
+
+      - name: Check Docker access and CI docker steps
+        shell: bash
+        env:
+          PINECONE_API_KEY: validation-only-placeholder # pragma: allowlist secret
+        run: |
+          docker --version
+          docker version --format 'daemon={{.Server.Version}}'
+          docker buildx version
+          docker compose version
+          docker compose -f deploy/compose.yaml config --quiet
+          docker buildx build --check -f Dockerfile .
+          mkdir -p "$RUNNER_TEMP/docker-smoke"
+          cat > "$RUNNER_TEMP/docker-smoke/Dockerfile" <<'EOF'
+          FROM alpine:3.20
+          CMD echo hello-from-built-image
+          EOF
+          docker build -q -t dell-smoke-test "$RUNNER_TEMP/docker-smoke"
+          docker run --rm dell-smoke-test
+          docker rmi dell-smoke-test
+
+  container-smoke:
+    name: Container job smoke (ubuntu:24.04)
+    runs-on: [self-hosted, Linux, X64, dell-laptop-linux]
+    container:
+      image: ubuntu:24.04
+    timeout-minutes: 10
+    steps:
+      - name: Show container environment
+        run: |
+          ls -l /.dockerenv
+          id
+          uname -a
+          head -3 /etc/os-release
