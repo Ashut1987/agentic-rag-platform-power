@@ -1,8 +1,10 @@
 name: Self-hosted smoke test
 
-# Manual trigger only: this job runs arbitrary workflow code on a personal
-# self-hosted Windows laptop. Never add pull_request / pull_request_target
-# triggers here -- untrusted code must not execute on this machine.
+# Manual trigger only: this job runs on a personal self-hosted runner
+# (ephemeral Linux Docker container on a Windows laptop). Never add
+# pull_request / pull_request_target triggers here -- untrusted code
+# must not execute on this machine. The runner container has no host
+# Docker socket mounted.
 
 on:
   workflow_dispatch:
@@ -16,8 +18,8 @@ concurrency:
 
 jobs:
   smoke:
-    name: Smoke test on dell-laptop-win10
-    runs-on: [self-hosted, Windows, X64, dell-laptop]
+    name: Smoke test on dell-laptop-linux (Docker)
+    runs-on: [self-hosted, Linux, X64, dell-laptop-linux]
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -26,23 +28,19 @@ jobs:
           persist-credentials: false
 
       - name: Show runner environment
-        shell: powershell
+        shell: bash
         run: |
-          "Runner: $env:RUNNER_NAME"
-          "Labels: $env:RUNNER_LABELS"
-          "Computer: $env:COMPUTERNAME"
-          "User: $(whoami)"
-          "PowerShell: $($PSVersionTable.PSVersion)"
-          hostname
+          echo "Runner: $RUNNER_NAME"
+          echo "Labels: $RUNNER_LABELS"
+          echo "Computer: $(hostname)"
+          echo "User: $(whoami)"
+          uname -a
+          head -3 /etc/os-release
 
       - name: Check installed tools
-        shell: powershell
+        shell: bash
         run: |
           git --version
-          if (Get-Command python -ErrorAction SilentlyContinue) {
-            python --version
-          } else {
-            "python not on the service PATH (per-user install under %LOCALAPPDATA%); use actions/setup-python or install Python machine-wide"
-          }
-          "Workspace: $env:GITHUB_WORKSPACE"
-          Get-Location
+          python3 --version
+          pwd
+          ls
