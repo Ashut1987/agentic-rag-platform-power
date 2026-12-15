@@ -1,0 +1,48 @@
+name: Self-hosted smoke test
+
+# Manual trigger only: this job runs arbitrary workflow code on a personal
+# self-hosted Windows laptop. Never add pull_request / pull_request_target
+# triggers here -- untrusted code must not execute on this machine.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-hosted-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke test on dell-laptop-win10
+    runs-on: [self-hosted, Windows, X64, dell-laptop]
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show runner environment
+        shell: powershell
+        run: |
+          "Runner: $env:RUNNER_NAME"
+          "Labels: $env:RUNNER_LABELS"
+          "Computer: $env:COMPUTERNAME"
+          "User: $(whoami)"
+          "PowerShell: $($PSVersionTable.PSVersion)"
+          hostname
+
+      - name: Check installed tools
+        shell: powershell
+        run: |
+          git --version
+          if (Get-Command python -ErrorAction SilentlyContinue) {
+            python --version
+          } else {
+            "python not on the service PATH (per-user install under %LOCALAPPDATA%); use actions/setup-python or install Python machine-wide"
+          }
+          "Workspace: $env:GITHUB_WORKSPACE"
+          Get-Location
