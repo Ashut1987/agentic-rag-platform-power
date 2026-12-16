@@ -66,10 +66,15 @@ jobs:
           docker rmi dell-smoke-test
 
   container-smoke:
-    name: Container job smoke (ubuntu:24.04)
+    name: Container job smoke (ubuntu:24.04 + service)
     runs-on: [self-hosted, Linux, X64, dell-laptop-linux]
     container:
       image: ubuntu:24.04
+    services:
+      smoke-service:
+        image: python:3.12-slim
+        ports: ["4567:4567"]
+        command: python -m http.server 4567
     timeout-minutes: 10
     steps:
       - name: Show container environment
@@ -78,3 +83,9 @@ jobs:
           id
           uname -a
           head -3 /etc/os-release
+
+      - name: Check service container network
+        run: |
+          getent hosts smoke-service
+          bash -c 'echo > /dev/tcp/smoke-service/4567'
+          echo service-tcp-ok
