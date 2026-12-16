@@ -1,7 +1,7 @@
 # Multi-stage build: `api` (ML stack, no Streamlit) and `ui` (Streamlit
 # only, no torch) share a hardened base. The api stage is last so a bare
 # `docker build .` still produces the API image as before.
-FROM python:3.12-slim AS base
+FROM python:3.13-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     && python -m pip install --retries 5 --timeout 120 -r requirements-ui.txt \
     && python -m pip install --retries 5 --timeout 120 --upgrade \
         "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
-    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
+    && rm -f /usr/local/lib/python*/site-packages/pip/_vendor/bom.cdx.json
 
 COPY src ./src
 
@@ -60,7 +60,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     && python -m pip install --retries 5 --timeout 120 -r requirements-api.txt \
     && python -m pip install --retries 5 --timeout 120 --upgrade \
         "setuptools>=78.1.1" "wheel>=0.46.2" "jaraco.context>=6.1.0" \
-    && rm -f /usr/local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json
+    && rm -f /usr/local/lib/python*/site-packages/pip/_vendor/bom.cdx.json
 
 COPY pyproject.toml README.md requirements.txt ./
 COPY config ./config
