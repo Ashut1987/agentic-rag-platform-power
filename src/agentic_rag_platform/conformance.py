@@ -24,6 +24,14 @@ from pydantic import BaseModel
 
 from agentic_rag_platform.application.workers import TaskExecutionError
 from agentic_rag_platform.application.workflows import principal_var
+from agentic_rag_platform.domain.agents import (
+    AgentSpec,
+    AgentStatus,
+    EvalCase,
+    PromptSpec,
+    compute_checksum,
+    validate_transition,
+)
 from agentic_rag_platform.domain.workers import (
     BudgetClass,
     WorkerKind,
@@ -34,6 +42,9 @@ from agentic_rag_platform.domain.workers import (
 from agentic_rag_platform.observability.tracing import record_llm_usage, trace_span
 
 __all__ = [
+    "AGENT_SPEC_CONFORMANCE_VERSION",
+    "assert_agent_spec_contract",
+    "assert_agent_transition",
     "EchoInput",
     "EchoOutput",
     "assert_retry_policy",
@@ -141,6 +152,52 @@ def dummy_script_spec(**overrides) -> WorkerSpec:
     }
     values.update(overrides)
     return WorkerSpec(**values)
+
+
+# --- AgentSpec conformance (Milestone 12 #1) ----------------------------------
+#
+# Versioned surface for overlay consumers: spec round-trip + checksum
+# stability + deterministic rejection of invalid specs/transitions.
+# Bump AGENT_SPEC_CONFORMANCE_VERSION on any breaking change to these
+# helpers or the AgentSpec contract they assert.
+
+AGENT_SPEC_CONFORMANCE_VERSION = "1.0.0"
+
+
+def dummy_agent_spec(**overrides) -> AgentSpec:
+    from agentic_rag_platform.domain.agents import BudgetSpec, Guardrails, SchemaField
+
+    values = {
+        "name": "support_qa",
+        "version": "1.0.0",
+        "template_id": "qa_retrieval",
+        "purpose": "Answer tenant support questions from tenant sources.",
+        "input_schema": [SchemaField(name="question", kind="text")],
+        "output_schema": [SchemaField(name="answer", kind="text")],
+        "sources": ["kb-main"],
+        "prompt": PromptSpec(template_id="qa_retrieval", parameters={"top_k": 5}),
+        "guardrails": Guardrails(citation_required=True),
+        "model_tier": "standard",
+        "budget": BudgetSpec(timeout_s=60.0, tokens=10000, llm_calls=5),
+        "permissions": ["agents:create"],
+        "evaluation": [EvalCase(id="refusal-1", question="Unrelated?", expected_refusal=True)],
+    }
+    values.update(overrides)
+    return AgentSpec(**values)
+
+
+def assert_agent_spec_contract(case: unittest.TestCase, spec: AgentSpec) -> None:
+    case.assertIsInstance(spec, AgentSpec)
+    case.assertEqual(spec.checksum, compute_checksum(spec))
+    round_tripped = AgentSpec.model_validate_json(spec.model_dump_json())
+    case.assertEqual(round_tripped, spec)
+
+
+def assert_agent_transition(
+    case: unittest.TestCase, current: AgentStatus, target: AgentStatus
+) -> None:
+    with case.assertRaises(Exception):
+        validate_transition(current, target)
 
 
 def dummy_llm_spec(**overrides) -> WorkerSpec:
