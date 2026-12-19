@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agentic_rag_platform.storage.request_metrics import (
@@ -125,9 +126,11 @@ class RequestMetricsTests(unittest.TestCase):
                 )
                 """
             )
+            legacy_ts = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
             connection.execute(
-                "INSERT INTO request_metrics VALUES ('old-1', '2026-12-10T00:00:00+00:00',"
-                " 'POST', '/api/v1/query', 200, 5.0, NULL, NULL, NULL, NULL, NULL)"
+                "INSERT INTO request_metrics VALUES ('old-1', ?,"
+                " 'POST', '/api/v1/query', 200, 5.0, NULL, NULL, NULL, NULL, NULL)",
+                (legacy_ts,),
             )
             connection.commit()
 
