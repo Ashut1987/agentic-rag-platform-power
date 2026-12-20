@@ -1,9 +1,9 @@
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, Any, Dict, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 OutputFormat = Literal["json", "markdown"]
-TaskType = Literal["retrieve_answer", "extract", "compare"]
+TaskType = Literal["retrieve_answer", "extract", "compare", "agent_invoke"]
 
 
 class SourceCitation(BaseModel):
@@ -126,8 +126,34 @@ class CompareTask(BaseModel):
         return normalized
 
 
+class AgentInvokeTask(BaseModel):
+    """Invoke one published governed agent (Milestone 12 #3).
+
+    The ``input`` payload is template-shaped and validated per template at
+    dispatch time (allowlisted keys only); the versioned agent identity is
+    tenant-resolved from the verified principal, never from client data
+    beyond the (tenant_id, agent_name, agent_version) lookup key.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_type: Literal["agent_invoke"]
+    agent_name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,79}$")
+    agent_version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
+    input: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("input")
+    @classmethod
+    def _bounded_input(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+        if len(value) > 20:
+            raise ValueError("Agent input must have at most 20 fields.")
+        if any(not str(key).strip() for key in value):
+            raise ValueError("Agent input field names cannot be blank.")
+        return value
+
+
 TaskRequest = Annotated[
-    Union[RetrieveAnswerTask, ExtractTask, CompareTask],
+    Union[RetrieveAnswerTask, ExtractTask, CompareTask, AgentInvokeTask],
     Field(discriminator="task_type"),
 ]
 
@@ -154,8 +180,19 @@ class CompareResult(BaseModel):
     comparisons: list[ComparisonFinding]
 
 
+class AgentInvokeResult(BaseModel):
+    task_type: Literal["agent_invoke"]
+    agent_name: str
+    agent_version: str
+    template_id: str
+    # Template output as a plain JSON object (the underlying task result
+    # payload for qa_retrieval/extract_structured; {"task_type":
+    # "summarise", "summary": ...} for summarise).
+    value: Dict[str, Any]
+
+
 TaskResult = Annotated[
-    Union[RetrieveAnswerResult, ExtractResult, CompareResult],
+    Union[RetrieveAnswerResult, ExtractResult, CompareResult, AgentInvokeResult],
     Field(discriminator="task_type"),
 ]
 
