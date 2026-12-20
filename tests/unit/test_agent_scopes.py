@@ -171,8 +171,23 @@ class CreatorApproverSeparationTests(unittest.TestCase):
         self.store.create_version(
             "tenant-a", dummy_agent_spec(version=version), created_by=created_by
         )
-        for target in (AgentStatus.VALIDATING, AgentStatus.SANDBOX, AgentStatus.PENDING_APPROVAL):
+        for target in (AgentStatus.VALIDATING, AgentStatus.SANDBOX):
             self.store.transition("tenant-a", "support_qa", version, target, actor=created_by)
+        # Milestone 12 #5 publish gate: entering pending_approval requires
+        # a passed sandbox run for this exact (sandbox-status) checksum.
+        sandbox_record = self.store.get_version("tenant-a", "support_qa", version)
+        self.store.record_sandbox_run(
+            "tenant-a",
+            "support_qa",
+            version,
+            sandbox_record.spec.checksum,
+            "passed",
+            {"status": "passed"},
+            actor=created_by,
+        )
+        self.store.transition(
+            "tenant-a", "support_qa", version, AgentStatus.PENDING_APPROVAL, actor=created_by
+        )
         return self.store.transition(
             "tenant-a",
             "support_qa",

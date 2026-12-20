@@ -8,6 +8,7 @@ bodies never enter the audit log). Publishing/rollback pointer moves are
 item #6 operations; this store owns the records they move between.
 """
 
+import json
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
@@ -47,6 +48,19 @@ CREATE TABLE IF NOT EXISTS agent_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_versions_tenant_name
     ON agent_versions(tenant_id, name);
+CREATE TABLE IF NOT EXISTS agent_sandbox_runs (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    status TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    actor TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sandbox_runs_tenant_name_version
+    ON agent_sandbox_runs(tenant_id, name, version);
 """
 
 
@@ -67,6 +81,21 @@ class AgentRecord:
     created_by: Optional[str]
     created_at: str
     updated_at: str
+
+
+@dataclass(frozen=True)
+class SandboxRunRecord:
+    """One persisted sandbox evaluation (Milestone 12 #5 evidence)."""
+
+    id: str
+    tenant_id: str
+    name: str
+    version: str
+    checksum: str
+    status: str  # "passed" | "failed" | "budget_blocked"
+    report: dict
+    actor: Optional[str]
+    created_at: str
 
 
 class AgentRegistryStore:
@@ -222,6 +251,20 @@ class AgentRegistryStore:
             validate_publisher_not_creator(
                 record.created_by, actor, break_glass_reason=break_glass_reason
             )
+        if target == AgentStatus.PENDING_APPROVAL:
+            # Publish gate (Milestone 12 #5, Phase 0 D6 strict): the
+            # latest sandbox run for this exact version checksum must
+            # have passed before the version may enter approval.
+            latest = self.latest_sandbox_run(tenant_id, name, version)
+            if (
+                latest is None
+                or latest.checksum != record.spec.checksum
+                or latest.status != "passed"
+            ):
+                raise AgentSpecError(
+                    "publish gate: a passed sandbox run for this version "
+                    "is required before pending_approval"
+                )
         new_spec = record.spec.model_copy(update={"status": target})
         # Recompute checksum over the transitioned payload (status is part of
         # the canonical spec), storing the new immutable row content.
@@ -284,3 +327,86 @@ class AgentRegistryStore:
             user_id=actor,
             metadata={"agent": name, "version": version, "pointer_id": uuid.uuid4().hex},
         )
+
+    # -- sandbox evidence (Milestone 12 #5) ------------------------------------
+
+    @staticmethod
+    def _sandbox_from_row(row: sqlite3.Row) -> SandboxRunRecord:
+        return SandboxRunRecord(
+            id=row["id"],
+            tenant_id=row["tenant_id"],
+            name=row["name"],
+            version=row["version"],
+            checksum=row["checksum"],
+            status=row["status"],
+            report=json.loads(row["report_json"]),
+            actor=row["actor"],
+            created_at=row["created_at"],
+        )
+
+    def record_sandbox_run(
+        self,
+        tenant_id: str,
+        name: str,
+        version: str,
+        checksum: str,
+        status: str,
+        report: dict,
+        *,
+        run_id: Optional[str] = None,
+        actor: Optional[str] = None,
+    ) -> SandboxRunRecord:
+        """Persist one sandbox evidence report, linked to the version checksum."""
+        run_id = run_id or uuid.uuid4().hex
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO agent_sandbox_runs"
+                " (id, tenant_id, name, version, checksum, status, report_json, actor,"
+                "  created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    tenant_id,
+                    name,
+                    version,
+                    checksum,
+                    status,
+                    json.dumps(report),
+                    actor,
+                    now,
+                ),
+            )
+        self._audit(
+            "agent.sandbox_run",
+            tenant_id=tenant_id,
+            user_id=actor,
+            metadata={"agent": name, "version": version, "status": status, "run_id": run_id},
+        )
+        record = self.get_sandbox_run(run_id)
+        if record is None:  # pragma: no cover - just inserted above
+            raise AgentSpecError("inserted sandbox run vanished")
+        return record
+
+    def get_sandbox_run(self, run_id: str) -> Optional[SandboxRunRecord]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_sandbox_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        return self._sandbox_from_row(row) if row else None
+
+    def list_sandbox_runs(self, tenant_id: str, name: str, version: str) -> List[SandboxRunRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agent_sandbox_runs"
+                " WHERE tenant_id = ? AND name = ? AND version = ?"
+                " ORDER BY created_at, id",
+                (tenant_id, name, version),
+            ).fetchall()
+        return [self._sandbox_from_row(r) for r in rows]
+
+    def latest_sandbox_run(
+        self, tenant_id: str, name: str, version: str
+    ) -> Optional[SandboxRunRecord]:
+        runs = self.list_sandbox_runs(tenant_id, name, version)
+        return runs[-1] if runs else None
