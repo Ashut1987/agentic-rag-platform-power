@@ -22,20 +22,31 @@ _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 # Closed role enum + least-privilege scope mapping (Milestone 5 G3).
 # owner/admin keep tenant-wide "*" by design; every other role is scoped.
+# Studio scopes (Milestone 12 #2): maintainer additionally holds
+# agents:create/test/read; reader holds agents:read only (own tenant --
+# tenant restriction comes from principal resolution, not the scope string).
+# agents:publish / agents:disable are deliberately NOT granted to any named
+# role: in the MVP only owner/admin "*" reaches them at the API layer, and
+# publish additionally enforces creator != approver (separation of duties;
+# see domain.agents.validate_publisher_not_creator).
 VALID_ROLES = {"owner", "admin", "ingestor", "maintainer", "reader", "monitor"}
 ROLE_SCOPES: Dict[str, set] = {
     "owner": {"*"},
     "admin": {"*"},
     "ingestor": {"tasks:create", "tasks:read", "jobs:cancel", "tenants:ingest"},
-    # maintainer = ingestor + monitor:read (pilot operations role).
+    # maintainer = ingestor + monitor:read (pilot operations role)
+    # + Studio create/test/read (Milestone 12 #2).
     "maintainer": {
         "tasks:create",
         "tasks:read",
         "jobs:cancel",
         "tenants:ingest",
         "monitor:read",
+        "agents:create",
+        "agents:test",
+        "agents:read",
     },
-    "reader": {"tasks:create", "tasks:read", "jobs:read"},
+    "reader": {"tasks:create", "tasks:read", "jobs:read", "agents:read"},
     "monitor": {"monitor:read", "tasks:read"},
 }
 

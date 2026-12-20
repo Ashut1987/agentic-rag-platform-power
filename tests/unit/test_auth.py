@@ -62,9 +62,11 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(principal.auth_type, "jwt")
 
     def test_maintainer_role_is_ingestor_plus_monitor_read(self):
+        # Milestone 12 #2 adds Studio agents:create/test/read on top.
         self.assertEqual(
             ROLE_SCOPES["maintainer"],
-            ROLE_SCOPES["ingestor"] | {"monitor:read"},
+            ROLE_SCOPES["ingestor"]
+            | {"monitor:read", "agents:create", "agents:test", "agents:read"},
         )
         user = self.service.store.create_user(
             "maintainer@acme.test", hash_password("maintainer-password")
@@ -76,7 +78,16 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(principal.roles, ["maintainer"])
         self.assertEqual(
             principal.scopes,
-            {"tasks:create", "tasks:read", "jobs:cancel", "tenants:ingest", "monitor:read"},
+            {
+                "tasks:create",
+                "tasks:read",
+                "jobs:cancel",
+                "tenants:ingest",
+                "monitor:read",
+                "agents:create",
+                "agents:test",
+                "agents:read",
+            },
         )
 
     def test_issue_session_mints_working_pair(self):
@@ -131,7 +142,9 @@ class LocalAuthTests(unittest.TestCase):
         principal = self.service.principal_from_bearer(pair["access_token"])
 
         self.assertEqual(principal.roles, ["reader"])
-        self.assertEqual(principal.scopes, {"tasks:create", "tasks:read", "jobs:read"})
+        self.assertEqual(
+            principal.scopes, {"tasks:create", "tasks:read", "jobs:read", "agents:read"}
+        )
         self.assertNotIn("jobs:cancel", principal.scopes)
         self.assertNotIn("monitor:read", principal.scopes)
 

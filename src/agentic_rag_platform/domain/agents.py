@@ -227,3 +227,31 @@ def validate_transition(current: AgentStatus, target: AgentStatus) -> None:
             f"illegal agent transition {current.value} -> {target.value}; "
             f"allowed: {sorted(s.value for s in ALLOWED_TRANSITIONS.get(current, ()))}"
         )
+
+
+def validate_publisher_not_creator(
+    created_by: Optional[str],
+    actor: Optional[str],
+    *,
+    break_glass_reason: Optional[str] = None,
+) -> None:
+    """Separation of duties (Milestone 12 #2): creator != approver.
+
+    Publishing is the gated step: the user who created a version may not be
+    the user who publishes it, even when both hold publish-capable scopes
+    (owner/admin ``*``). A non-empty ``break_glass_reason`` is the audited
+    deployment override slot -- the publish service (item #6) supplies it
+    only from deployment configuration, never from client data; the empty
+    string is not an override. When either identity is unknown (system /
+    pre-tracking rows, disabled-auth anonymous principal) there is no
+    identity pair to compare and the check passes; the authenticated
+    publish endpoint (item #7) is responsible for always supplying a real
+    actor and recorded creator.
+    """
+    if break_glass_reason:
+        return
+    if created_by is not None and actor is not None and created_by == actor:
+        raise AgentSpecError(
+            "separation of duties: creator cannot publish own agent version; "
+            "a different approver is required"
+        )
