@@ -20,6 +20,7 @@ from ..domain.agents import (
     AgentSpecError,
     AgentStatus,
     compute_checksum,
+    validate_publisher_not_creator,
     validate_transition,
 )
 
@@ -203,12 +204,24 @@ class AgentRegistryStore:
         target: AgentStatus,
         *,
         actor: Optional[str] = None,
+        break_glass_reason: Optional[str] = None,
     ) -> AgentRecord:
-        """Move one version through the lifecycle; illegal moves fail closed."""
+        """Move one version through the lifecycle; illegal moves fail closed.
+
+        Publishing (target ``published``) additionally enforces creator !=
+        approver (Milestone 12 #2 separation of duties) unless a deployment
+        break-glass reason is supplied; the override is recorded in audit
+        metadata (boolean only -- the reason text stays out of the audit log
+        until the item #6 publish service defines its handling).
+        """
         record = self.get_version(tenant_id, name, version)
         if record is None:
             raise AgentSpecError(f"unknown agent version {name}@{version} for tenant {tenant_id!r}")
         validate_transition(record.status, target)
+        if target == AgentStatus.PUBLISHED:
+            validate_publisher_not_creator(
+                record.created_by, actor, break_glass_reason=break_glass_reason
+            )
         new_spec = record.spec.model_copy(update={"status": target})
         # Recompute checksum over the transitioned payload (status is part of
         # the canonical spec), storing the new immutable row content.
@@ -242,6 +255,7 @@ class AgentRegistryStore:
                 "from": record.status.value,
                 "to": target.value,
                 "checksum": new_spec.checksum,
+                "break_glass": bool(break_glass_reason),
             },
         )
         updated = self.get_version(tenant_id, name, version)
