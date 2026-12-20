@@ -15,8 +15,8 @@
 > Compose passthrough → accelerator validation → docs). Stop at each item's
 > acceptance gate and report deviations with rationale instead of improvising.
 
-- Status: **Planned** (drafted 2026-12-19 from architect execution plan; Phase 0
-  decision freeze pending — see §Phase 0)
+- Status: **In progress** (drafted 2026-12-19; Phase 0 decisions D1–D3 frozen
+  2026-12-20 (AT) — see Appendix B; D4–D6 still pending, D6 gates item #5)
 - Baseline: `main` @ `5d504be` (v0.4.0 line; Milestone 11 complete)
 - Target: clients' trained maintainers create bounded agents from simple text or
   templates; a draft-only Creation Agent proposes an `AgentSpec`; deterministic
@@ -264,9 +264,9 @@ demo profile.
 
 | # | Decision | Default proposed | Decided (date/initials) |
 |---|---|---|---|
-| D1 | MVP templates | `qa_retrieval`, `summarise`, `extract_structured` | ☐ |
-| D2 | Studio scopes | §#2 mapping (maintainer create/test/read; publish admin/owner) | ☐ |
-| D3 | Separation of duties | Creator ≠ approver enforced; break-glass audited, off by default | ☐ |
+| D1 | MVP templates | `qa_retrieval`, `summarise`, `extract_structured` | 2026-12-20 (AT) |
+| D2 | Studio scopes | §#2 mapping (maintainer create/test/read; publish admin/owner) | 2026-12-20 (AT) |
+| D3 | Separation of duties | Creator ≠ approver enforced; break-glass audited, off by default | 2026-12-20 (AT) |
 | D4 | First consumer tenant | One overlay tenant; kernel ships no domain templates | ☐ |
 | D5 | Creation Agent model tier (POC) | Deployment tier config; free/local for POC, pilot provider per residency decision | ☐ |
 | D6 | Publish gate strictness | Below-threshold sandbox cannot enter `pending_approval` | ☐ |

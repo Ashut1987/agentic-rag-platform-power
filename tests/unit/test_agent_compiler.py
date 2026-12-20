@@ -126,6 +126,51 @@ class CompileAgentTests(unittest.TestCase):
         with self.assertRaises(AgentCompileError):
             compile_agent(spec, "tenant-a", principal=None, workflow_registry=self.registry)
 
+    def test_empty_sources_rejected_at_compile_for_retrieval_templates(self):
+        # PR #73 review: qa/extract must declare sources at compile time;
+        # an empty boundary must never mean "search everything".
+        for template in ("qa_retrieval", "extract_structured"):
+            with self.assertRaises(AgentCompileError, msg=template):
+                compile_agent(
+                    _spec(
+                        template,
+                        sources=[],
+                        output_schema=[SchemaField(name="owner", kind="text")],
+                    ),
+                    "tenant-a",
+                    principal=_principal("tenant-a"),
+                    workflow_registry=self.registry,
+                )
+
+    def test_extract_empty_output_schema_rejected_at_compile(self):
+        with self.assertRaises(AgentCompileError):
+            compile_agent(
+                _spec("extract_structured", name="extractor", output_schema=[]),
+                "tenant-a",
+                principal=_principal("tenant-a"),
+                workflow_registry=self.registry,
+            )
+
+    def test_mismatched_prompt_template_rejected_at_compile(self):
+        spec = _spec(
+            "qa_retrieval",
+            prompt=PromptSpec(template_id="summarise", parameters={}),
+        )
+        with self.assertRaises(AgentCompileError):
+            compile_agent(
+                spec, "tenant-a", principal=_principal("tenant-a"), workflow_registry=self.registry
+            )
+
+    def test_pinned_source_outside_declared_rejected_at_compile(self):
+        spec = _spec(
+            "qa_retrieval",
+            prompt=PromptSpec(template_id="qa_retrieval", parameters={"source": "kb-other"}),
+        )
+        with self.assertRaises(AgentCompileError):
+            compile_agent(
+                spec, "tenant-a", principal=_principal("tenant-a"), workflow_registry=self.registry
+            )
+
     def test_unknown_spec_prompt_parameter_rejected_at_compile(self):
         spec = _spec(
             "qa_retrieval",
@@ -212,6 +257,74 @@ class AgentExecutionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TaskExecutionError) as caught:
             await registry.execute(_invoke(compiled, query="q?"), principal=_principal("tenant-b"))
         self.assertEqual(caught.exception.status_code, 404)
+
+    async def test_multi_source_invocation_must_name_a_declared_source(self):
+        # PR #73 review probe: multiple declared sources + omitted source
+        # must not fall back to an unrestricted namespace search.
+        registry, graph = _registry(generator=_llm('{"values":{"owner":"Ada"}}'))
+        compiled_registry = CompiledAgentRegistry()
+        qa = compile_agent(
+            _spec("qa_retrieval", sources=["kb-main", "kb-other"]),
+            "tenant-a",
+            principal=_principal("tenant-a"),
+            workflow_registry=registry,
+            compiled_registry=compiled_registry,
+        )
+        extract = compile_agent(
+            _spec(
+                "extract_structured",
+                name="extractor",
+                sources=["kb-main", "kb-other"],
+                output_schema=[SchemaField(name="owner", kind="text")],
+            ),
+            "tenant-a",
+            principal=_principal("tenant-a"),
+            workflow_registry=registry,
+            compiled_registry=compiled_registry,
+        )
+        for agent, bad_input in (
+            (qa, {"query": "q?"}),
+            (extract, {"query": "q?"}),
+        ):
+            with self.assertRaises(TaskExecutionError) as caught:
+                await registry.execute(
+                    _invoke(agent, **bad_input), principal=_principal("tenant-a")
+                )
+            self.assertEqual(caught.exception.status_code, 422, agent.template_id)
+
+        response = await registry.execute(
+            _invoke(qa, query="q?", source="kb-other"), principal=_principal("tenant-a")
+        )
+        self.assertEqual(response.result.value["answer"], "The project ends in June.")
+        self.assertEqual(graph.seen[-1]["source"], "kb-other")
+
+    async def test_empty_source_summarise_direct_only_and_arbitrary_source_rejected(self):
+        # PR #73 review: direct-text summarise may compile with empty
+        # sources, but any supplied source (direct or retrieved) outside
+        # the (empty) declared boundary is rejected.
+        registry, _graph = _registry(generator=_llm("Short summary."))
+        compiled = compile_agent(
+            _spec("summarise", name="summariser", sources=[]),
+            "tenant-a",
+            principal=_principal("tenant-a"),
+            workflow_registry=registry,
+            compiled_registry=CompiledAgentRegistry(),
+        )
+        direct = await registry.execute(
+            _invoke(compiled, text="A long piece of text."), principal=_principal("tenant-a")
+        )
+        self.assertEqual(direct.result.value["summary"], "Short summary.")
+
+        for bad_input in (
+            {"text": "A long piece of text.", "source": "foreign-source"},
+            {"query": "q?", "source": "foreign-source"},
+            {"query": "q?"},
+        ):
+            with self.assertRaises(TaskExecutionError) as caught:
+                await registry.execute(
+                    _invoke(compiled, **bad_input), principal=_principal("tenant-a")
+                )
+            self.assertEqual(caught.exception.status_code, 422, bad_input)
 
     async def test_unknown_input_parameter_and_foreign_source_rejected(self):
         registry, _graph = _registry()

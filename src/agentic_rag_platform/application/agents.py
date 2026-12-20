@@ -15,6 +15,25 @@ tenant) fails closed as a 404 with no existence leak. `evict()`
 removes the compiled registration immediately (disable/rollback take
 effect without restart; the publish/disable/rollback *operations*
 that call compile/evict are item #6).
+
+Source boundary (review fix, PR #73): `spec.sources` is a hard
+boundary, not a default. Retrieval templates require non-empty
+declared sources at compile time; an invocation must resolve to one
+declared source (explicit, spec-pinned, or the single declared
+default) or it fails with the generic 422 — never an unrestricted
+whole-namespace search. Direct-text summarise is the only path that
+may run with empty declared sources, and it performs no retrieval.
+
+Known limitations deferred to #6/#7 publish enforcement (tracked in
+the PR, not silently carried): `model_tier`, most guardrails,
+`permissions`, and QA/summarise `output_schema` are not consumed by
+compilation yet; `compile_agent` and direct registry execution are
+trusted internal seams (the API/JobWorker layers remain the scope
+enforcement points until #6/#7); the extract `PipelineSpec` is a
+declarative registry record — execution still goes through the
+existing extract workflow; retrieved summarise summarises the
+generated answer text, not the raw retrieved passages (quality risk
+tracked for #5 evaluation).
 """
 
 import hashlib
@@ -196,6 +215,11 @@ def _invalid_input() -> TaskExecutionError:
 
 
 def _validate_spec_parameters(spec: AgentSpec) -> None:
+    if spec.prompt.template_id != spec.template_id:
+        raise AgentCompileError(
+            f"prompt template_id {spec.prompt.template_id!r} does not match "
+            f"spec template_id {spec.template_id!r}"
+        )
     for key, value in spec.prompt.parameters.items():
         if key not in _SPEC_PARAMETER_ALLOWLIST:
             raise AgentCompileError(
@@ -208,6 +232,10 @@ def _validate_spec_parameters(spec: AgentSpec) -> None:
             raise AgentCompileError("prompt parameter 'output_format' is not allowlisted")
         if key == "source" and (not isinstance(value, str) or not value.strip()):
             raise AgentCompileError("prompt parameter 'source' must be a non-blank string")
+        if key == "source" and value not in spec.sources:
+            raise AgentCompileError(
+                "prompt parameter 'source' is not one of the declared spec sources"
+            )
 
 
 def _merged_parameters(spec: AgentSpec, raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -225,14 +253,33 @@ def _merged_parameters(spec: AgentSpec, raw: Dict[str, Any]) -> Dict[str, Any]:
     source = merged.get("source")
     if source is not None and (not isinstance(source, str) or not source.strip()):
         raise _invalid_input()
-    # Spec sources are the tenant-owned boundary: invocations may only
-    # filter inside them; a single spec source becomes the default.
-    if spec.sources:
-        if source is not None and source not in spec.sources:
-            raise _invalid_input()
-        if source is None and len(spec.sources) == 1:
-            merged["source"] = spec.sources[0]
     return merged
+
+
+def _resolve_source(spec: AgentSpec, params: Dict[str, Any], *, required: bool) -> Optional[str]:
+    """Resolve the retrieval source against the declared boundary.
+
+    A supplied (or spec-pinned) source must be declared; with multiple
+    declared sources the invocation must name one; a single declared
+    source is the default. Anything else is the generic 422 — retrieval
+    never falls back to an unrestricted tenant-namespace search.
+    `required=False` is only for direct-text summarise, which performs
+    no retrieval (a supplied source is still boundary-checked).
+    """
+    supplied = params.get("source")
+    if supplied is not None:
+        if supplied not in spec.sources:
+            raise _invalid_input()
+        return supplied
+    if not spec.sources:
+        if required:
+            raise _invalid_input()
+        return None
+    if len(spec.sources) == 1:
+        return spec.sources[0]
+    if required:
+        raise _invalid_input()
+    return None
 
 
 def _agent_response(
@@ -287,12 +334,13 @@ def _from_underlying(
 def _make_qa_handler(spec: AgentSpec, workflow_registry: Any) -> Callable:
     async def handler(invoke: AgentInvokeTask) -> TaskResponse:
         params = _merged_parameters(spec, invoke.input)
+        source = _resolve_source(spec, params, required=True)
         try:
             task = RetrieveAnswerTask(
                 task_type="retrieve_answer",
                 query=params.get("query"),
                 document_type=params.get("document_type"),
-                source=params.get("source"),
+                source=source,
                 output_format=params.get("output_format") or "json",
             )
         except ValidationError:
@@ -319,13 +367,14 @@ def _make_extract_handler(spec: AgentSpec, workflow_registry: Any) -> Callable:
                 raise _invalid_input() from None
             if spec_field_names and {f.name for f in fields} != set(spec_field_names):
                 raise _invalid_input()
+        source = _resolve_source(spec, params, required=True)
         try:
             task = ExtractTask(
                 task_type="extract",
                 query=params.get("query"),
                 fields=fields,
                 document_type=params.get("document_type"),
-                source=params.get("source"),
+                source=source,
                 output_format=params.get("output_format") or "json",
             )
         except ValidationError:
@@ -351,14 +400,18 @@ def _make_summarise_handler(
         if text is not None:
             if not isinstance(text, str) or not text.strip() or len(text) > _TEXT_MAX_LENGTH:
                 raise _invalid_input()
+            # No retrieval on this path, but a supplied source is still
+            # boundary-checked (empty declared sources reject any source).
+            _resolve_source(spec, params, required=False)
             source_text = text
         else:
+            source = _resolve_source(spec, params, required=True)
             try:
                 task = RetrieveAnswerTask(
                     task_type="retrieve_answer",
                     query=query,
                     document_type=params.get("document_type"),
-                    source=params.get("source"),
+                    source=source,
                     output_format="json",
                 )
             except ValidationError:
@@ -542,6 +595,16 @@ def compile_agent(
             "workflow registry has no worker registry to register the compiled agent into"
         )
     _validate_spec_parameters(spec)
+    # Source boundary at compile time (PR #73 review): retrieval
+    # templates must declare sources; only direct-text summarise may
+    # compile with none. Extract additionally requires a declared
+    # output schema so invocation fields can never be arbitrary.
+    if spec.template_id in ("qa_retrieval", "extract_structured") and not spec.sources:
+        raise AgentCompileError(
+            f"template {spec.template_id!r} requires at least one declared source"
+        )
+    if spec.template_id == "extract_structured" and not spec.output_schema:
+        raise AgentCompileError("template 'extract_structured' requires a non-empty output_schema")
     if spec.template_id == "qa_retrieval":
         template_handler = _make_qa_handler(spec, workflow_registry)
         pipeline_spec = None
