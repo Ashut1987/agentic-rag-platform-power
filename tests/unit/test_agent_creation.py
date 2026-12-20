@@ -127,7 +127,7 @@ class ValidatorPipelineTests(unittest.TestCase):
 
     def test_secret_shaped_purpose_rejected_without_echo(self):
         raw = _spec_dict()
-        secret = "sk-abcdefghijklmnop1234"
+        secret = "sk-abcdefghijklmnop1234"  # pragma: allowlist secret
         raw["purpose"] = f"Use the key {secret} to answer questions."
         result = self._validate(raw)
         self.assertFalse(result.ok)
@@ -207,7 +207,7 @@ class CreationWorkerTests(unittest.IsolatedAsyncioTestCase):
         llm.ainvoke.assert_not_called()
 
     async def test_secret_in_creation_text_rejected_without_echo(self):
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = "AKIAIOSFODNN7EXAMPLE"  # pragma: allowlist secret
         llm = _plain_llm(_draft_payload())
         output = await _create(llm, text=f"Build an agent using key {secret}")
         self.assertEqual(output.status, "rejected")
