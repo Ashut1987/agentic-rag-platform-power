@@ -16,7 +16,8 @@
 > acceptance gate and report deviations with rationale instead of improvising.
 
 - Status: **In progress** (drafted 2026-12-19; Phase 0 decisions D1–D3 frozen
-  2026-12-20 (AT) — see Appendix B; D4–D6 still pending, D6 gates item #5)
+  2026-12-20 (AT) — see Appendix B; D6 (strict sandbox gate) decided
+  2026-12-20 (AT) for item #5; D4–D5 still pending)
 - Baseline: `main` @ `5d504be` (v0.4.0 line; Milestone 11 complete)
 - Target: clients' trained maintainers create bounded agents from simple text or
   templates; a draft-only Creation Agent proposes an `AgentSpec`; deterministic
@@ -269,4 +270,4 @@ demo profile.
 | D3 | Separation of duties | Creator ≠ approver enforced; break-glass audited, off by default | 2026-12-20 (AT) |
 | D4 | First consumer tenant | One overlay tenant; kernel ships no domain templates | ☐ |
 | D5 | Creation Agent model tier (POC) | Deployment tier config; free/local for POC, pilot provider per residency decision | ☐ |
-| D6 | Publish gate strictness | Below-threshold sandbox cannot enter `pending_approval` | ☐ |
+| D6 | Publish gate strictness | Below-threshold sandbox cannot enter `pending_approval` | 2026-12-20 (AT) |
