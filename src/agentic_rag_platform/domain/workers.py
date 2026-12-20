@@ -107,6 +107,16 @@ class WorkerRegistry:
         self._workers[key] = spec
         return spec
 
+    def unregister(self, name: str, version: str) -> bool:
+        """Remove one (name, version); True when something was removed.
+
+        Eviction seam for compiled-agent disable/rollback (Milestone 12
+        #3/#6): compiled registrations are runtime state, unlike the
+        code-registered kernel workers, so they must be removable without
+        a restart.
+        """
+        return self._workers.pop((name, version), None) is not None
+
     def replace(self, spec: WorkerSpec) -> WorkerSpec:
         """Swap the handler/contract of an existing (name, version).
 

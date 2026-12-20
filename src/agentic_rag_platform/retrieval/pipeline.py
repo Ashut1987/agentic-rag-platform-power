@@ -107,6 +107,11 @@ class PipelineRegistry:
     # Plan wording: registration entry point is register_pipeline().
     register_pipeline = register
 
+    def unregister(self, name: str, version: str) -> bool:
+        """Remove one (name, version); True when something was removed.
+        Eviction seam for compiled-agent disable/rollback (Milestone 12 #3)."""
+        return self._pipelines.pop((name, version), None) is not None
+
     def get(self, name: str, version: str) -> PipelineSpec:
         try:
             return self._pipelines[(name, version)]

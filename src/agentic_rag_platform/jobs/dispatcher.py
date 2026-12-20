@@ -26,6 +26,12 @@ TASK_DEFAULT_PIPELINES: Dict[str, Tuple[str, str]] = {
     "retrieve_answer": ("answer", "1.0.0"),
     "extract": ("retrieval", "1.0.0"),
     "compare": ("retrieval", "1.0.0"),
+    # Milestone 12 #3: agent invocation resolves here so claim-time
+    # routing succeeds; the route executor falls through for
+    # non-retrieve_answer types and the workflow registry dispatches
+    # per (tenant, agent, version) to the compiled agent. The
+    # ("agent_invoke", "1.0.0") identity is declarative only.
+    "agent_invoke": ("agent_invoke", "1.0.0"),
 }
 
 # Shipped stake routes: both built-in presets currently select the

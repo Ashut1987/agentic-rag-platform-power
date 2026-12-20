@@ -289,6 +289,24 @@ def _make_extraction_generation_handler(generator_llm: Any):
     return handler
 
 
+def _make_summarise_generation_handler(generator_llm: Any):
+    """Summarise text supplied in the prompt (Milestone 12 #3 template).
+
+    Plain text in/out like extraction generation, but with its own span
+    operation so summarise spend is attributable separately in telemetry.
+    """
+
+    async def handler(payload: TextGenerationInput) -> TextGenerationOutput:
+        with trace_span("llm.summarise", {"llm.operation": "summarise"}) as span:
+            model_response = await generator_llm.ainvoke(payload.prompt)
+            record_llm_usage(
+                span, model_response, prompt_text=payload.prompt, operation="summarise"
+            )
+        return TextGenerationOutput(text=_model_text(model_response))
+
+    return handler
+
+
 def _validate_extraction_handler(payload: ValidateExtractionInput) -> ValidateExtractionOutput:
     model_payload = _validate_payload(
         _ExtractionPayload,
@@ -443,6 +461,17 @@ def register_workflow_workers(agent_system: Any) -> WorkerRegistry:
             input_schema=TextGenerationInput,
             output_schema=TextGenerationOutput,
             handler=_make_extraction_generation_handler(generator_llm),
+            budget_class=BudgetClass.LLM_CALLS,
+        )
+    )
+    registry.register(
+        WorkerSpec(
+            name="summarise_generation",
+            version="1.0.0",
+            kind=WorkerKind.LLM,
+            input_schema=TextGenerationInput,
+            output_schema=TextGenerationOutput,
+            handler=_make_summarise_generation_handler(generator_llm),
             budget_class=BudgetClass.LLM_CALLS,
         )
     )
