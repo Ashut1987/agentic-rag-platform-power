@@ -562,6 +562,26 @@ def main() -> None:
     pipelines = PipelineRegistry()
     pipelines.register_pipeline(default_answer_pipeline())
     pipelines.register_pipeline(default_retrieval_pipeline())
+    # Published-agent hydration (Milestone 12 #6): compile currently
+    # published agents into this process's registry at startup; the
+    # store-bound dispatch also hydrates lazily on miss and denies
+    # stale entries after cross-process disable/rollback.
+    try:
+        from ..application.agent_publishing import hydrate_published_agents
+        from ..application.agents import get_compiled_agent_registry
+        from ..storage.agents import AgentRegistryStore
+
+        agent_store = AgentRegistryStore(
+            settings.app_db_file, audit_store=AppDbStore(settings.app_db_file)
+        )
+        agent_store.init_db()
+        hydrated = hydrate_published_agents(
+            registry, get_compiled_agent_registry(store=agent_store), agent_store
+        )
+        if hydrated:
+            logger.info("Hydrated %d published agent(s) at startup.", hydrated)
+    except Exception as error:  # noqa: BLE001 - hydration must not block the worker
+        logger.warning("Agent hydration skipped (%s).", type(error).__name__)
     store = JobStore(settings.app_db_file)
     store.init_db()
     schedule_store = ScheduleStore(settings.app_db_file)

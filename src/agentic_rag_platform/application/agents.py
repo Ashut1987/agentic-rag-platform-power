@@ -41,11 +41,12 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ..domain.agents import AgentSpec
+from ..domain.agents import AgentSpec, AgentStatus
 from ..domain.tasks import (
     AgentInvokeResult,
     AgentInvokeTask,
@@ -462,10 +463,20 @@ class CompiledAgentRegistry:
     registrations immediately.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, store: Any = None) -> None:
         self._compiled: Dict[tuple, CompiledAgent] = {}
         self.pipelines = PipelineRegistry()
         self._worker_registry: Any = None
+        self._workflow_registry: Any = None
+        # Optional AgentRegistryStore binding (Milestone 12 #6): when
+        # bound, dispatch verifies each compiled entry against the DB
+        # (published + current pointer) and lazily hydrates misses from
+        # it — the cross-process coherence seam for API/worker splits.
+        # Unbound registries (sandbox, tests) keep in-process behaviour.
+        self._store = store
+
+    def bind_store(self, store: Any) -> None:
+        self._store = store
 
     def get(self, tenant_id: Optional[str], name: str, version: str) -> Optional[CompiledAgent]:
         if not tenant_id:
@@ -515,6 +526,8 @@ class CompiledAgentRegistry:
         if compiled.pipeline_spec is not None:
             self.pipelines.register(compiled.pipeline_spec)
         self._compiled[key] = compiled
+        if workflow_registry is not None:
+            self._workflow_registry = workflow_registry
         if workflow_registry is not None and not any(
             registration.task_type == AGENT_INVOKE_TASK_TYPE
             for registration in workflow_registry.registrations()
@@ -549,12 +562,52 @@ class CompiledAgentRegistry:
             self.pipelines.unregister(compiled.pipeline_spec.name, compiled.pipeline_spec.version)
         return True
 
+    def _is_coherent(self, compiled: CompiledAgent) -> bool:
+        """DB coherence for store-bound registries: the compiled entry is
+        servable only while its version is published and still the
+        current pointer (disable/rollback in another process win)."""
+        if self._store is None:
+            return True
+        record = self._store.get_version(compiled.tenant_id, compiled.name, compiled.version)
+        if record is None or record.status != AgentStatus.PUBLISHED:
+            return False
+        return (
+            self._store.get_current_version(compiled.tenant_id, compiled.name) == compiled.version
+        )
+
+    def _hydrate(
+        self, tenant_id: Optional[str], name: str, version: str
+    ) -> Optional[CompiledAgent]:
+        """Compile-on-miss from the DB (cross-process publish visibility)."""
+        if not tenant_id or self._store is None or self._workflow_registry is None:
+            return None
+        record = self._store.get_version(tenant_id, name, version)
+        if record is None or record.status != AgentStatus.PUBLISHED:
+            return None
+        if self._store.get_current_version(tenant_id, name) != version:
+            return None
+        try:
+            return compile_agent(
+                record.spec,
+                tenant_id,
+                principal=SimpleNamespace(tenant_id=tenant_id, user_id=None, tenant_slug=None),
+                workflow_registry=self._workflow_registry,
+                compiled_registry=self,
+            )
+        except AgentCompileError:
+            return None
+
     async def _dispatch(self, request: TaskRequest) -> TaskResponse:
         if not isinstance(request, AgentInvokeTask):
             raise TypeError("agent_invoke workflow received an incompatible request")
         principal = principal_var.get()
         tenant_id = getattr(principal, "tenant_id", None)
         compiled = self.get(tenant_id, request.agent_name, request.agent_version)
+        if compiled is not None and not self._is_coherent(compiled):
+            self.evict(compiled.tenant_id, compiled.name, compiled.version)
+            compiled = None
+        if compiled is None:
+            compiled = self._hydrate(tenant_id, request.agent_name, request.agent_version)
         if compiled is None:
             # Unknown agent and foreign tenant are indistinguishable here:
             # fail closed without leaking cross-tenant existence.
@@ -569,6 +622,31 @@ class CompiledAgentRegistry:
                 AgentInvokeWorkerInput(request=request, tenant_id=tenant_id or ""),
             )
         return output.response
+
+
+_COMPILED_REGISTRY: Optional[CompiledAgentRegistry] = None
+
+
+def get_compiled_agent_registry(*, store: Any = None) -> CompiledAgentRegistry:
+    """Process-wide compiled registry singleton (Milestone 12 #6).
+
+    The publish service and the worker/API wiring share this instance
+    in-process so compile-on-publish, eviction, and dispatch observe
+    one registry. Pass `store` (AgentRegistryStore) to bind DB
+    coherence/hydration for cross-process visibility.
+    """
+    global _COMPILED_REGISTRY
+    if _COMPILED_REGISTRY is None:
+        _COMPILED_REGISTRY = CompiledAgentRegistry(store=store)
+    elif store is not None:
+        _COMPILED_REGISTRY.bind_store(store)
+    return _COMPILED_REGISTRY
+
+
+def reset_compiled_agent_registry() -> None:
+    """Test seam: drop the singleton so suites stay isolated."""
+    global _COMPILED_REGISTRY
+    _COMPILED_REGISTRY = None
 
 
 def compile_agent(
