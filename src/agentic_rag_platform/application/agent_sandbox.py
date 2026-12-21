@@ -1,8 +1,9 @@
 """Sandbox evaluation runner (Milestone 12 #5).
 
 Compiles the draft in an isolated tenant-scoped sandbox context (a
-dedicated workflow registry + fresh compiled registry, evicted after
-the run), executes the spec's evaluation cases under a hard sandbox
+dedicated workflow registry owned by the runner, compiled entries
+evicted after each run), executes the spec's evaluation cases under a
+hard sandbox
 budget, and persists a per-version evidence report linked to the
 spec checksum. The publish gate is strict (Phase 0 D6): the registry
 transition to `pending_approval` requires the latest sandbox run for
@@ -215,6 +216,11 @@ class SandboxRunner:
     def __init__(self, workflow_registry: Any, *, store: AgentRegistryStore) -> None:
         self.workflow_registry = workflow_registry
         self.store = store
+        # Persistent per-runner compiled registry: the workflow dispatch
+        # binds to this instance on first compile, so reusing the runner
+        # (and its workflow registry) across runs stays coherent. Each
+        # run evicts its compiled entry when done.
+        self._compiled_registry = CompiledAgentRegistry()
 
     def _run_budget(self, spec: AgentSpec, case_count: int) -> JobBudgetContext:
         token_cap = spec.budget.tokens or SANDBOX_MAX_TOKENS
@@ -242,7 +248,7 @@ class SandboxRunner:
         return False
 
     async def run(self, spec: AgentSpec, tenant_id: str, *, principal: Any) -> SandboxReport:
-        compiled_registry = CompiledAgentRegistry()
+        compiled_registry = self._compiled_registry
         compile_agent(
             spec,
             tenant_id,

@@ -527,8 +527,17 @@ class CompiledAgentRegistry:
             self.pipelines.register(compiled.pipeline_spec)
         self._compiled[key] = compiled
         if workflow_registry is not None:
-            self._workflow_registry = workflow_registry
-        if workflow_registry is not None and not any(
+            self.ensure_dispatch(workflow_registry)
+        return compiled
+
+    def ensure_dispatch(self, workflow_registry: Any) -> None:
+        """Bind the agent_invoke dispatch handler on a workflow registry
+        (once per registry; the handler dereferences this registry live,
+        so later compiles/evictions are observed without rebinding)."""
+        if workflow_registry is None:
+            return
+        self._workflow_registry = workflow_registry
+        if not any(
             registration.task_type == AGENT_INVOKE_TASK_TYPE
             for registration in workflow_registry.registrations()
         ):
@@ -542,7 +551,6 @@ class CompiledAgentRegistry:
                     WorkflowStep("execute_agent_worker", WorkflowMode.HYBRID),
                 ),
             )
-        return compiled
 
     def evict(
         self,
