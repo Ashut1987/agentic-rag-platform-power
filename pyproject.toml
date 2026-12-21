@@ -48,6 +48,7 @@ agentic-rag-profile-corpus = "agentic_rag_platform.profiling.selector:main"
 agentic-rag-auth = "agentic_rag_platform.auth.cli:main"
 agentic-rag-worker = "agentic_rag_platform.jobs.worker:main"
 agentic-rag-onboard = "agentic_rag_platform.onboarding:main"
+agentic-rag-agents = "agentic_rag_platform.application.agent_publishing:main"
 
 [tool.setuptools.dynamic]
 # Base deps = generated slim API subset (Milestone 11 #1/#6); the full

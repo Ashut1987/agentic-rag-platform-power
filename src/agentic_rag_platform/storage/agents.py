@@ -217,6 +217,19 @@ class AgentRegistryStore:
             ).fetchall()
         return [r["name"] for r in rows]
 
+    def list_current_published(self) -> List[AgentRecord]:
+        """All current-pointer versions with published status (hydration seam, #6)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT v.* FROM agents a"
+                " JOIN agent_versions v"
+                " ON v.tenant_id = a.tenant_id AND v.name = a.name"
+                " AND v.version = a.current_version"
+                " WHERE v.status = 'published'"
+                " ORDER BY v.tenant_id, v.name"
+            ).fetchall()
+        return [self._record_from_row(r) for r in rows]
+
     def get_current_version(self, tenant_id: str, name: str) -> Optional[str]:
         with self._connect() as conn:
             row = conn.execute(
