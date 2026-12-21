@@ -66,6 +66,31 @@ class EffectiveEnvTests(unittest.TestCase):
             deployment.validate_env(effective)
 
 
+class SeedUserArgTests(unittest.TestCase):
+    def test_password_passed_in_equals_form(self):
+        # Regression (golden-path flake): token_urlsafe passwords can
+        # start with '-', which argparse misreads as a flag when the
+        # password is a separate argv token.
+        from types import SimpleNamespace
+
+        from agentic_rag_platform import deployment_compose
+
+        calls = []
+
+        def fake_run_compose(args, **kwargs):
+            calls.append(list(args))
+            return SimpleNamespace(stdout="")
+
+        password = "-leading-dash-secret"  # pragma: allowlist secret
+        with patch.object(deployment_compose, "run_compose", fake_run_compose):
+            deployment_compose.seed_user(
+                "env", "compose", {}, "user@acme.test", password, "acme", "admin"
+            )
+        create_args = calls[-1]
+        self.assertIn(f"--password={password}", create_args)
+        self.assertNotIn("--password", create_args)
+
+
 class CiCorpusTests(unittest.TestCase):
     def test_copies_fixture_when_no_local_corpus(self):
         import tempfile
