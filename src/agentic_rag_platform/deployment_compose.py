@@ -148,8 +148,9 @@ def seed_user(env_file, compose_file, env, email, password, tenant_slug, role) -
             "create-user",
             "--email",
             email,
-            "--password",
-            password,
+            # = form: generated passwords may start with '-' (urlsafe
+            # alphabet), which argparse would misread as a new flag.
+            f"--password={password}",
             "--tenant-slug",
             tenant_slug,
             "--role",

@@ -283,6 +283,45 @@ class SettingsAndDependencyTests(unittest.TestCase):
         )
         self.assertEqual(settings.deployment_profile, "accelerator")
 
+    def test_accelerator_oidc_requires_email_verified_unless_override(self):
+        # R3: accelerator + oidc/hybrid fails closed without
+        # OIDC_REQUIRE_EMAIL_VERIFIED=true; the explicit documented-risk
+        # override starts but logs a loud warning.
+        base = {
+            "deployment_profile": "accelerator",
+            "rate_limit_requests_per_minute": 120,
+            "rate_limit_store": "sqlite",
+            "local_model_api_key": "explicit-pilot-key",  # pragma: allowlist secret
+            "oidc_issuer_url": "https://idp.example.test",
+            "oidc_audience": "agentic-rag",
+        }
+        for mode in ("oidc", "hybrid"):
+            kwargs = dict(base, auth_mode=mode)
+            if mode == "hybrid":
+                kwargs["auth_jwt_secret"] = "x" * 32
+            with self.assertRaises(ConfigurationError, msg=mode):
+                PlatformSettings(**kwargs)
+            # Verified flag satisfies the gate.
+            verified = PlatformSettings(**kwargs, oidc_require_email_verified=True)
+            self.assertTrue(verified.oidc_require_email_verified, mode)
+            # Documented-risk override satisfies it with a warning.
+            with self.assertLogs("agentic_rag_platform.config", level="WARNING") as logs:
+                overridden = PlatformSettings(
+                    **kwargs, accelerator_allow_unverified_oidc_email=True
+                )
+            self.assertTrue(overridden.accelerator_allow_unverified_oidc_email, mode)
+            self.assertTrue(
+                any("ACCELERATOR_ALLOW_UNVERIFIED_OIDC_EMAIL" in line for line in logs.output),
+                logs.output,
+            )
+        # Demo profile is not gated (dev-only posture unchanged).
+        demo = PlatformSettings(
+            auth_mode="oidc",
+            oidc_issuer_url="https://idp.example.test",
+            oidc_audience="agentic-rag",
+        )
+        self.assertFalse(demo.oidc_require_email_verified)
+
     def test_token_budget_blocks_over_cap_tenant(self):
         from agentic_rag_platform import api
         from agentic_rag_platform.storage.request_metrics import (

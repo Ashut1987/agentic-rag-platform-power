@@ -293,7 +293,7 @@ worker (`agent_invoke` task) with budgets, audit, and telemetry.
 | Topology | Services | Vector store / app DB | Auth posture | Use |
 |---|---|---|---|---|
 | Demo | `api`, `ui` (Compose default profile) | Pinecone + local files / SQLite | `AUTH_MODE=disabled` loopback defaults | Local evaluation on one machine |
-| Accelerator | `api`, `ui`, `worker`, `postgres` (pgvector) | pgvector / SQLite app DB in shared volume | Fail-closed: auth on, rate limiting on with shared Postgres limiter store | Consultant-led client pilot on one host (golden path) |
+| Accelerator | `api`, `ui`, `worker`, `postgres` (pgvector) | pgvector / SQLite app DB in shared volume | Fail-closed: auth on, rate limiting on with shared Postgres limiter store, OIDC `email_verified` required for oidc/hybrid (documented-risk override available) | Consultant-led client pilot on one host (golden path) |
 | Scale-out (roadmap) | Multi-host behind a gateway | Shared transactional stores for app DB, limiter, metrics | Gateway-enforced limits; OIDC expected | Design direction; single-host state is a documented limit today |
 
 ## Quality and operations
