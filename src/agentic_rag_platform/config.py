@@ -7,10 +7,13 @@ layers. Components accept a ``PlatformSettings`` (or build one via
 directly with explicit values.
 """
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigurationError(RuntimeError):
@@ -80,9 +83,15 @@ class PlatformSettings:
     oidc_jwks_uri: Optional[str] = None
     # When true, an OIDC `email` claim is trusted for account linking/JIT
     # provisioning only if the IdP also asserts email_verified. The
-    # regulated-enterprise stake preset forces this on; other deployments
-    # may relax it as a documented risk (Milestone 6 #7).
+    # regulated-enterprise stake preset forces this on; the accelerator
+    # profile requires it for oidc/hybrid (R3, validation below); other
+    # deployments may relax it as a documented risk (Milestone 6 #7).
     oidc_require_email_verified: bool = False
+    # R3 documented-risk override: explicitly acknowledge starting an
+    # accelerator oidc/hybrid deployment without email_verified
+    # enforcement. Validation fails closed without it and logs a loud
+    # startup warning when it is used; never set casually.
+    accelerator_allow_unverified_oidc_email: bool = False
     # Vector store (Pinecone adapter defaults; adapters own their config)
     pinecone_api_key: Optional[str] = None
     pinecone_region: str = "us-east-1"
@@ -175,6 +184,20 @@ class PlatformSettings:
                     "set to a non-default value (the local-token-bypass default is "
                     "demo-only)."
                 )
+            if auth_mode in {"oidc", "hybrid"} and not self.oidc_require_email_verified:
+                if not self.accelerator_allow_unverified_oidc_email:
+                    raise ConfigurationError(
+                        "Accelerator profile with AUTH_MODE=oidc/hybrid requires "
+                        "OIDC_REQUIRE_EMAIL_VERIFIED=true (unverified-email account "
+                        "linking/JIT provisioning is a documented risk); set "
+                        "ACCELERATOR_ALLOW_UNVERIFIED_OIDC_EMAIL=true only as an "
+                        "explicit documented-risk override."
+                    )
+                logger.warning(
+                    "Accelerator profile starting WITHOUT oidc_require_email_verified "
+                    "(ACCELERATOR_ALLOW_UNVERIFIED_OIDC_EMAIL override): unverified "
+                    "email claims may link/JIT-provision accounts. Recorded risk."
+                )
         if auth_mode in {"local", "hybrid"} and (
             not self.auth_jwt_secret or len(self.auth_jwt_secret) < 32
         ):
@@ -222,6 +245,9 @@ class PlatformSettings:
             oidc_audience=os.getenv("OIDC_AUDIENCE") or None,
             oidc_jwks_uri=os.getenv("OIDC_JWKS_URI") or None,
             oidc_require_email_verified=_env_bool("OIDC_REQUIRE_EMAIL_VERIFIED", False),
+            accelerator_allow_unverified_oidc_email=_env_bool(
+                "ACCELERATOR_ALLOW_UNVERIFIED_OIDC_EMAIL", False
+            ),
             pinecone_api_key=os.getenv("PINECONE_API_KEY") or None,
             pinecone_region=os.getenv("PINECONE_REGION", "us-east-1"),
             index_name=os.getenv("INDEX_NAME", "agentic-rag-poc"),

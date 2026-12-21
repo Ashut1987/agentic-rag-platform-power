@@ -102,7 +102,12 @@ silent pass (which would misreport answer quality).
   just-in-time by subject; password login is disabled in pure OIDC mode.
   Where an `email` claim would be trusted for linking/JIT provisioning,
   `OIDC_REQUIRE_EMAIL_VERIFIED` (forced by the regulated stake preset)
-  additionally requires the IdP's `email_verified` assertion.
+  additionally requires the IdP's `email_verified` assertion. The
+  accelerator profile *requires* it for `oidc`/`hybrid` deployments
+  (R3): startup fails closed unless it is set, or the operator sets
+  the explicit documented-risk override
+  `ACCELERATOR_ALLOW_UNVERIFIED_OIDC_EMAIL=true`, which logs a loud
+  startup warning recording the accepted account-linking risk.
 - The accelerator profile rejects the empty/demo-default model-endpoint
   key: `LOCAL_MODEL_API_KEY` must be explicitly set to a non-default
   value, so a silent demo fallback cannot run in a pilot deployment.
