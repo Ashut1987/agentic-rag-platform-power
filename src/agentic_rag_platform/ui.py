@@ -246,6 +246,262 @@ def render_monitoring_dashboard() -> None:
         st.info("No recent requests.")
 
 
+def _studio_request(method: str, path: str, json_body=None):
+    """Studio API call returning (status, payload); (None, {}) on transport error."""
+    try:
+        with httpx.Client(trust_env=False, proxy=None) as client:
+            response = client.request(
+                method,
+                f"{ASSISTANT_API_URL}/api/v1/agents{path}",
+                json=json_body,
+                headers=_auth_headers(),
+                timeout=120.0,
+            )
+        payload = (
+            response.json()
+            if response.headers.get("content-type", "").startswith("application/json")
+            else {}
+        )
+        return response.status_code, payload if isinstance(payload, dict) else {}
+    except httpx.HTTPError:
+        return None, {}
+
+
+def _studio_detail(payload: dict, fallback: str) -> str:
+    detail = payload.get("detail")
+    if isinstance(detail, dict):
+        message = detail.get("message") or fallback
+        issues = detail.get("issues") or []
+        if issues:
+            lines = "; ".join(
+                f"{issue.get('field', '?')}: {issue.get('reason', '?')}" for issue in issues
+            )
+            return f"{message} ({lines})"
+        return str(message)
+    return str(detail) if detail else fallback
+
+
+def render_agent_studio() -> None:
+    st.title("Agent Studio")
+    st.caption(
+        "Create governed agents from a plain-text description. Drafts are validated, "
+        "sandboxed, and published by a second person before they can run."
+    )
+
+    # --- Wizard: text (and/or template choice) -> draft -------------------
+    st.subheader("Create an agent")
+    wizard_text = st.text_area(
+        "Describe the agent you need",
+        key="studio_wizard_text",
+        placeholder="e.g. Answer support questions about the project from the kb-main source…",
+    )
+    template_choice = st.selectbox(
+        "Template",
+        ["Auto", "qa_retrieval", "summarise", "extract_structured"],
+        index=0,
+    )
+    if st.button("Create draft", key="studio_create"):
+        if not wizard_text.strip():
+            st.error("Describe the agent first.")
+        else:
+            status, payload = _studio_request(
+                "POST",
+                "",
+                {
+                    "text": wizard_text,
+                    "template_id": None if template_choice == "Auto" else template_choice,
+                },
+            )
+            if status == 201 and payload.get("status") == "draft":
+                st.session_state["studio_editor"] = payload.get("spec", {}).get("spec", {})
+                st.success(
+                    f"Draft created: {payload.get('name')}@{payload.get('version')} "
+                    "(status draft). Validate and sandbox it below."
+                )
+            elif status == 200 and payload.get("status") == "clarifying_questions":
+                st.info("More detail needed:")
+                for question in payload.get("questions", []):
+                    st.write(f"- {question}")
+            elif status is None:
+                st.error("Could not reach the assistant API. Check that it is running.")
+            else:
+                st.error(_studio_detail(payload, "Creation was rejected."))
+
+    # --- Draft editor: bounded spec JSON -> new draft version -------------
+    st.subheader("Draft editor")
+    import json as _json
+
+    editor_value = st.session_state.get("studio_editor", {})
+    editor_text = st.text_area(
+        "AgentSpec JSON (publishing fields are server-managed; edits create a new draft)",
+        value=_json.dumps(editor_value, indent=2) if editor_value else "{}",
+        key="studio_editor_text",
+        height=220,
+    )
+    if st.button("Save as new draft", key="studio_save_draft"):
+        try:
+            parsed = _json.loads(editor_text)
+        except ValueError:
+            st.error("Editor content is not valid JSON.")
+            parsed = None
+        if parsed is not None:
+            status, payload = _studio_request("POST", "/drafts", {"spec": parsed})
+            if status == 201:
+                st.success(f"Draft saved: {payload.get('name')}@{payload.get('version')}.")
+                st.session_state["studio_editor"] = payload.get("spec", {})
+                st.rerun()
+            elif status is None:
+                st.error("Could not reach the assistant API. Check that it is running.")
+            else:
+                st.error(_studio_detail(payload, "Draft was rejected."))
+
+    # --- Agent browser + lifecycle actions ---------------------------------
+    st.subheader("Agents")
+    status, payload = _studio_request("GET", "")
+    if status is None:
+        st.error("Could not reach the assistant API. Check that it is running.")
+        return
+    if status != 200:
+        st.error(_studio_detail(payload, "Could not list agents."))
+        return
+    agents = payload.get("agents", [])
+    if not agents:
+        st.info("No agents yet for this tenant.")
+        return
+    agent_names = [entry["name"] for entry in agents]
+    selected_name = st.selectbox("Agent", agent_names, key="studio_agent")
+    selected_entry = next(e for e in agents if e["name"] == selected_name)
+    version_options = [v["version"] for v in selected_entry["versions"]]
+    selected_version = st.selectbox("Version", version_options, key="studio_version")
+    selected = next(v for v in selected_entry["versions"] if v["version"] == selected_version)
+    st.caption(
+        f"Status: {selected['status']} · template: {selected['template_id']} · "
+        f"current: {selected_entry.get('current_version') or '-'} · "
+        f"created by: {selected.get('created_by') or '-'}"
+    )
+
+    base = f"/{selected_name}/{selected_version}"
+
+    def _action(label, key, method, path, success_text, json_body=None):
+        if st.button(label, key=key):
+            action_status, action_payload = _studio_request(method, path, json_body)
+            if action_status is not None and action_status < 300:
+                st.success(success_text)
+                st.rerun()
+            elif action_status is None:
+                st.error("Could not reach the assistant API. Check that it is running.")
+            else:
+                st.error(_studio_detail(action_payload, "Action failed."))
+
+    col_validate, col_sandbox, col_submit = st.columns(3)
+    with col_validate:
+        _action("Validate", "studio_validate", "POST", f"{base}/validate", "Validated.")
+    with col_sandbox:
+        _action("Run sandbox", "studio_sandbox", "POST", f"{base}/sandbox", "Sandbox run complete.")
+    with col_submit:
+        _action(
+            "Submit for approval",
+            "studio_submit",
+            "POST",
+            f"{base}/submit",
+            "Submitted for approval.",
+        )
+
+    # Sandbox evidence for the selected version.
+    status, payload = _studio_request("GET", f"{base}/sandbox")
+    if status == 200:
+        st.subheader("Latest sandbox evidence")
+        totals = payload.get("totals", {})
+        evidence_cols = st.columns(4)
+        evidence_cols[0].metric("Gate", payload.get("status", "-"))
+        evidence_cols[1].metric(
+            "Cases passed", f"{totals.get('cases_passed', 0)}/{totals.get('cases', 0)}"
+        )
+        evidence_cols[2].metric(
+            "Tokens (in/out)", f"{totals.get('tokens_in', 0)}/{totals.get('tokens_out', 0)}"
+        )
+        evidence_cols[3].metric("Cost class", payload.get("cost_class", "-"))
+        if payload.get("cases"):
+            st.dataframe(payload["cases"], use_container_width=True, hide_index=True)
+    elif status == 404:
+        st.caption("No sandbox run recorded for this version yet.")
+
+    col_publish, col_reject, col_disable, col_rollback = st.columns(4)
+    with col_publish:
+        _action("Publish", "studio_publish", "POST", f"{base}/publish", "Published.")
+    with col_reject:
+        _action("Reject", "studio_reject", "POST", f"{base}/reject", "Rejected.")
+    with col_disable:
+        _action("Disable", "studio_disable", "POST", f"{base}/disable", "Disabled.")
+    with col_rollback:
+        _action(
+            "Roll back",
+            "studio_rollback",
+            "POST",
+            f"/{selected_name}/rollback",
+            "Rolled back.",
+            {"to_version": None},
+        )
+
+    # --- Approval queue ------------------------------------------------------
+    st.subheader("Approval queue")
+    pending = [
+        (entry["name"], version["version"])
+        for entry in agents
+        for version in entry["versions"]
+        if version["status"] == "pending_approval"
+    ]
+    if not pending:
+        st.info("Nothing is waiting for approval.")
+    for agent_name, agent_version in pending:
+        q_col, pub_col, rej_col = st.columns([3, 1, 1])
+        q_col.write(f"{agent_name}@{agent_version}")
+        if pub_col.button("Publish", key=f"queue_publish_{agent_name}_{agent_version}"):
+            action_status, action_payload = _studio_request(
+                "POST", f"/{agent_name}/{agent_version}/publish"
+            )
+            if action_status is not None and action_status < 300:
+                st.success(f"Published {agent_name}@{agent_version}.")
+                st.rerun()
+            else:
+                st.error(_studio_detail(action_payload, "Publish failed."))
+        if rej_col.button("Reject", key=f"queue_reject_{agent_name}_{agent_version}"):
+            action_status, action_payload = _studio_request(
+                "POST", f"/{agent_name}/{agent_version}/reject"
+            )
+            if action_status is not None and action_status < 300:
+                st.success(f"Rejected {agent_name}@{agent_version}.")
+                st.rerun()
+            else:
+                st.error(_studio_detail(action_payload, "Reject failed."))
+
+    # --- Usage / monitor -------------------------------------------------------
+    st.subheader("Usage")
+    if st.button("Load usage", key="studio_usage"):
+        usage_status, usage_payload = _studio_request("GET", f"/{selected_name}/usage")
+        if usage_status == 200:
+            totals = usage_payload.get("totals", {})
+            usage_cols = st.columns(4)
+            usage_cols[0].metric("Calls", totals.get("calls", 0))
+            usage_cols[1].metric("Refusals", totals.get("refusals", 0))
+            usage_cols[2].metric(
+                "Tokens (in/out)", f"{totals.get('tokens_in', 0)}/{totals.get('tokens_out', 0)}"
+            )
+            usage_cols[3].metric("Avg latency (ms)", f"{totals.get('average_latency_ms', 0):.0f}")
+            if usage_payload.get("versions"):
+                st.dataframe(
+                    [{"version": v, **stats} for v, stats in usage_payload["versions"].items()],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+        elif usage_status == 403:
+            st.info("Usage requires the monitor:read scope.")
+        elif usage_status is None:
+            st.error("Could not reach the assistant API. Check that it is running.")
+        else:
+            st.error(_studio_detail(usage_payload, "Could not load usage."))
+
+
 def render_feedback_for(chat: dict) -> None:
     """Render rating controls for one assistant answer, in place.
 
@@ -290,9 +546,12 @@ if st.session_state.get("access_token"):
         st.session_state.chat_history = []
         st.rerun()
 
-selected_view = st.sidebar.radio("View", ["Chat", "Monitoring"])
+selected_view = st.sidebar.radio("View", ["Chat", "Monitoring", "Agent Studio"])
 if selected_view == "Monitoring":
     render_monitoring_dashboard()
+    st.stop()
+if selected_view == "Agent Studio":
+    render_agent_studio()
     st.stop()
 
 # Initialize interactive chat session variables memory

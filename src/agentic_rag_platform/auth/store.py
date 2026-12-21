@@ -281,6 +281,14 @@ class AppDbStore:
             ).fetchone()
         return Tenant(**dict(row)) if row else None
 
+    def list_tenants(self) -> List[Tenant]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, slug, name, stake_profile, data_classification, retention_days"
+                " FROM tenants ORDER BY slug"
+            ).fetchall()
+        return [Tenant(**dict(row)) for row in rows]
+
     def get_tenant_by_id(self, tenant_id: str) -> Optional[Tenant]:
         with self._connect() as conn:
             row = conn.execute(

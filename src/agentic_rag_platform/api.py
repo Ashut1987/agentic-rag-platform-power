@@ -3,24 +3,38 @@ import contextvars
 import hashlib
 import hmac
 import logging
+import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
 from importlib import metadata
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .application.agent_creation import (
+    CreationInput,
+    enabled_sources_for_tenant,
+    register_creation_agent,
+    validate_agent_draft,
+)
+from .application.agent_publishing import AgentLifecycleService, AgentPublicationError
+from .application.agent_sandbox import _REFUSAL_PHRASES, SandboxRunner
+from .application.agents import AgentCompileError, get_compiled_agent_registry
+from .application.workers import execute_worker
 from .application.workflows import TaskExecutionError, build_task_registry
 from .auth.rate_limit import PostgresRateLimiter, RateLimiter, SqliteRateLimiter
 from .auth.service import AuthService, Principal
+from .auth.store import AppDbStore
 from .config import load_settings
+from .domain.agents import AgentSpecError, AgentStatus
 from .domain.tasks import (
     SourceCitation,
     TaskRequest,
@@ -34,6 +48,7 @@ from .observability.tracing import (
     trace_span,
 )
 from .retrieval.graph import ProductionAgentGraph
+from .storage.agents import AgentRegistryStore
 from .storage.jobs import JobRecord, JobStore
 from .storage.request_metrics import (
     check_tenant_token_budget,
@@ -629,6 +644,590 @@ def submit_feedback(request: FeedbackRequest, http_request: Request):
     ):
         raise HTTPException(status_code=404, detail="Query request was not found.")
     return {"status": "saved"}
+
+
+# --- Governed Agent Studio (Milestone 12 #7) --------------------------------
+# Control-plane routes over the #1 registry, #4_creation/validator, #5
+# sandbox, and #6 lifecycle service. Runtime execution stays on the
+# existing dispatcher/JobWorker (published agents run as ordinary
+# agent_invoke tasks); no route here executes client work directly
+# except sandbox evaluation, which runs in the isolated sandbox
+# registry via SandboxRunner.
+
+
+class AgentCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=4000)
+    template_id: Optional[str] = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,79}$")
+
+
+class AgentDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    spec: Dict[str, Any]
+
+
+class AgentRollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    to_version: Optional[str] = Field(default=None, pattern=r"^\d+\.\d+\.\d+$")
+
+
+def _studio_stores(http_request: Request):
+    settings = getattr(http_request.app.state, "settings", None) or load_settings()
+    app_store = getattr(http_request.app.state, "studio_app_store", None)
+    if app_store is None:
+        auth_service = getattr(http_request.app.state, "auth_service", None)
+        app_store = (
+            auth_service.store if auth_service is not None else AppDbStore(settings.app_db_file)
+        )
+        http_request.app.state.studio_app_store = app_store
+    agent_store = getattr(http_request.app.state, "agent_store", None)
+    if agent_store is None:
+        agent_store = AgentRegistryStore(settings.app_db_file, audit_store=app_store)
+        agent_store.init_db()
+        http_request.app.state.agent_store = agent_store
+    # Bind agent_invoke dispatch on this process's task registry so
+    # invocation resolves (and lazily hydrates) even before the first
+    # in-process publish.
+    task_registry = getattr(http_request.app.state, "task_registry", None)
+    if task_registry is not None:
+        get_compiled_agent_registry(store=agent_store).ensure_dispatch(task_registry)
+    return settings, app_store, agent_store
+
+
+def _studio_tenant(http_request: Request, principal: Principal, app_store, settings) -> Principal:
+    """Effective studio principal: verified tenant in auth modes; in the
+    disabled demo profile, resolve via X-Tenant-Id slug or the single
+    provisioned tenant (anonymous-operator posture, as elsewhere)."""
+    if principal.tenant_id:
+        return principal
+    if settings.auth_mode != "disabled":
+        _require_tenant(principal)  # raises the standard 403
+        return principal  # pragma: no cover - _require_tenant always raises here
+    slug = http_request.headers.get("X-Tenant-Id")
+    tenant = app_store.get_tenant_by_slug(slug) if slug else None
+    if tenant is None and not slug:
+        tenants = app_store.list_tenants()
+        if len(tenants) == 1:
+            tenant = tenants[0]
+    if tenant is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Tenant selection required (X-Tenant-Id header or single-tenant deployment).",
+        )
+    return Principal(
+        user_id=None,
+        email=None,
+        tenant_id=tenant.id,
+        tenant_slug=tenant.slug,
+        roles=["owner"],
+        scopes={"*"},
+        auth_type="demo",
+    )
+
+
+def _lifecycle_service(http_request: Request, agent_store, app_store) -> AgentLifecycleService:
+    return AgentLifecycleService(
+        agent_store,
+        workflow_registry=getattr(http_request.app.state, "task_registry", None),
+        compiled_registry=get_compiled_agent_registry(store=agent_store),
+        app_store=app_store,
+    )
+
+
+def _sandbox_runner(http_request: Request, agent_store) -> SandboxRunner:
+    # The runner owns a persistent compiled registry bound into the
+    # sandbox workflow registry's dispatch; it must be reused across
+    # requests (a fresh runner would strand the bound dispatch).
+    runner = getattr(http_request.app.state, "sandbox_runner", None)
+    if runner is None:
+        registry = getattr(http_request.app.state, "sandbox_registry", None)
+        if registry is None:
+            registry = build_task_registry(
+                http_request.app.state.agent_system,
+                http_request.app.state.agent_executor,
+                http_request.app.state.retrieval_executor,
+            )
+            http_request.app.state.sandbox_registry = registry
+        runner = SandboxRunner(registry, store=agent_store)
+        http_request.app.state.sandbox_runner = runner
+    return runner
+
+
+def _creation_registry(http_request: Request):
+    registry = getattr(http_request.app.state, "creation_registry", None)
+    if registry is None:
+        registry = register_creation_agent(http_request.app.state.agent_system.generator_llm)
+        http_request.app.state.creation_registry = registry
+    return registry
+
+
+def _agent_record_or_404(agent_store, tenant_id: str, name: str, version: str):
+    record = agent_store.get_version(tenant_id, name, version)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    return record
+
+
+def _can_read(principal: Principal, record, current: Optional[str]) -> bool:
+    if "*" in principal.scopes or "agents:create" in principal.scopes:
+        return True
+    # Reader-equivalent principals see only the current published version.
+    return record.status == AgentStatus.PUBLISHED and current == record.version
+
+
+def _version_summary(record, current: Optional[str]) -> dict:
+    return {
+        "name": record.name,
+        "version": record.version,
+        "status": record.status.value,
+        "checksum": record.checksum,
+        "template_id": record.spec.template_id,
+        "created_by": record.created_by,
+        "is_current": current == record.version,
+    }
+
+
+def _spec_payload(record, current: Optional[str]) -> dict:
+    return {**_version_summary(record, current), "spec": record.spec.model_dump(mode="json")}
+
+
+def _transition_or_409(agent_store, tenant_id, name, version, target, actor_id):
+    try:
+        return agent_store.transition(tenant_id, name, version, target, actor=actor_id)
+    except AgentSpecError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+def _issue_dicts(issues) -> list:
+    out = []
+    for issue in issues or []:
+        out.append(issue.model_dump() if hasattr(issue, "model_dump") else {"reason": str(issue)})
+    return out
+
+
+def _publication_error(response_error: AgentPublicationError) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "message": str(response_error),
+            "issues": _issue_dicts(response_error.issues),
+        },
+    )
+
+
+@app.post("/api/v1/agents")
+async def studio_create_agent_from_text(
+    payload: AgentCreateRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:create")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    enabled = sorted(enabled_sources_for_tenant(app_store, principal.tenant_id))
+    try:
+        output = await execute_worker(
+            _creation_registry(http_request),
+            "agent_creation",
+            CreationInput(
+                text=payload.text,
+                template_id=payload.template_id,
+                tenant_id=principal.tenant_id or "",
+                enabled_sources=enabled,
+            ),
+        )
+    except TaskExecutionError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    if output.status == "clarifying_questions":
+        return {"status": "clarifying_questions", "questions": output.questions}
+    if output.status != "draft" or output.spec is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Creation rejected.", "issues": _issue_dicts(output.issues)},
+        )
+    try:
+        record = agent_store.create_version(
+            principal.tenant_id or "", output.spec, created_by=principal.user_id
+        )
+    except AgentSpecError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    current = agent_store.get_current_version(principal.tenant_id or "", output.spec.name)
+    return JSONResponse(
+        status_code=201, content={"status": "draft", **_spec_payload(record, current)}
+    )
+
+
+@app.post("/api/v1/agents/drafts")
+def studio_create_agent_draft(
+    payload: AgentDraftRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:create")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    result = validate_agent_draft(
+        payload.spec,
+        tenant_id=principal.tenant_id or "",
+        enabled_sources=enabled_sources_for_tenant(app_store, principal.tenant_id or ""),
+    )
+    if not result.ok or result.spec is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Draft validation failed.", "issues": _issue_dicts(result.issues)},
+        )
+    try:
+        record = agent_store.create_version(
+            principal.tenant_id or "", result.spec, created_by=principal.user_id
+        )
+    except AgentSpecError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    current = agent_store.get_current_version(principal.tenant_id or "", result.spec.name)
+    return JSONResponse(
+        status_code=201, content={"status": "draft", **_spec_payload(record, current)}
+    )
+
+
+@app.get("/api/v1/agents")
+def studio_list_agents(
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:read")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    agents = []
+    for name in agent_store.list_agents(tenant_id):
+        current = agent_store.get_current_version(tenant_id, name)
+        versions = [
+            _version_summary(record, current)
+            for record in agent_store.list_versions(tenant_id, name)
+            if _can_read(principal, record, current)
+        ]
+        if versions:
+            agents.append({"name": name, "current_version": current, "versions": versions})
+    return {"tenant_id": tenant_id, "agents": agents}
+
+
+@app.get("/api/v1/agents/{name}")
+def studio_get_agent(
+    name: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:read")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    current = agent_store.get_current_version(tenant_id, name)
+    records = agent_store.list_versions(tenant_id, name)
+    visible = [r for r in records if _can_read(principal, r, current)]
+    if not visible:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    return {
+        "name": name,
+        "current_version": current,
+        "versions": [_version_summary(r, current) for r in visible],
+    }
+
+
+@app.get("/api/v1/agents/{name}/usage")
+def studio_agent_usage(
+    name: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("monitor:read")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    if name not in agent_store.list_agents(tenant_id):
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    metrics: Dict[str, Dict[str, Any]] = {}
+    try:
+        with closing(sqlite3.connect(settings.telemetry_db_file)) as conn:
+            conn.row_factory = sqlite3.Row
+            for row in conn.execute(
+                "SELECT request_id, tokens_in, tokens_out, latency_ms, critic_passed"
+                " FROM request_metrics WHERE tenant_id = ?",
+                (tenant_id,),
+            ):
+                metrics[row["request_id"]] = dict(row)
+    except sqlite3.Error:
+        metrics = {}
+    versions: Dict[str, Dict[str, Any]] = {}
+
+    def _blank() -> Dict[str, Any]:
+        return {
+            "calls": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "latency_ms_total": 0.0,
+            "refusals": 0,
+            "verifier_failures": 0,
+        }
+
+    for job in _job_store(http_request).list_jobs(tenant_id=tenant_id, limit=1000):
+        if job.task_type != "agent_invoke":
+            continue
+        payload = job.payload or {}
+        if payload.get("agent_name") != name:
+            continue
+        agg = versions.setdefault(str(payload.get("agent_version")), _blank())
+        agg["calls"] += 1
+        if job.status == "succeeded":
+            agg["succeeded"] += 1
+        else:
+            agg["failed"] += 1
+        metric = metrics.get(job.id) or {}
+        agg["tokens_in"] += int(metric.get("tokens_in") or 0)
+        agg["tokens_out"] += int(metric.get("tokens_out") or 0)
+        agg["latency_ms_total"] += float(metric.get("latency_ms") or 0.0)
+        result = job.result or {}
+        if result.get("critic_passed") is False:
+            agg["verifier_failures"] += 1
+        value = (result.get("result") or {}).get("value") or {}
+        text_parts = [
+            str(value.get("answer") or ""),
+            str(value.get("summary") or ""),
+            " ".join(str(v) for v in (value.get("values") or {}).values() if v),
+        ]
+        text = " ".join(text_parts).lower()
+        extract_values = value.get("values") or {}
+        if any(phrase in text for phrase in _REFUSAL_PHRASES) or (
+            extract_values and all(not v for v in extract_values.values())
+        ):
+            agg["refusals"] += 1
+    totals = _blank()
+    for agg in versions.values():
+        agg["average_latency_ms"] = (
+            round(agg["latency_ms_total"] / agg["calls"], 3) if agg["calls"] else 0.0
+        )
+        for key in totals:
+            totals[key] += agg[key]
+    if totals["calls"]:
+        totals["average_latency_ms"] = round(totals["latency_ms_total"] / totals["calls"], 3)
+    else:
+        totals["average_latency_ms"] = 0.0
+    return {"agent": name, "tenant_id": tenant_id, "versions": versions, "totals": totals}
+
+
+@app.get("/api/v1/agents/{name}/{version}")
+def studio_get_agent_version(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:read")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    record = _agent_record_or_404(agent_store, tenant_id, name, version)
+    current = agent_store.get_current_version(tenant_id, name)
+    if not _can_read(principal, record, current):
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    return _spec_payload(record, current)
+
+
+@app.post("/api/v1/agents/{name}/{version}/validate")
+def studio_validate_agent(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:create")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    record = _agent_record_or_404(agent_store, tenant_id, name, version)
+    if record.status not in (AgentStatus.DRAFT, AgentStatus.VALIDATING):
+        raise HTTPException(status_code=409, detail="Only draft versions can be validated.")
+    raw = record.spec.model_dump(mode="json")
+    raw.pop("checksum", None)
+    raw["status"] = "draft"
+    result = validate_agent_draft(
+        raw,
+        tenant_id=tenant_id,
+        enabled_sources=enabled_sources_for_tenant(app_store, tenant_id),
+    )
+    if not result.ok:
+        return {"valid": False, "issues": _issue_dicts(result.issues)}
+    if record.status == AgentStatus.DRAFT:
+        record = _transition_or_409(
+            agent_store, tenant_id, name, version, AgentStatus.VALIDATING, principal.user_id
+        )
+    return {"valid": True, "status": record.status.value}
+
+
+@app.post("/api/v1/agents/{name}/{version}/sandbox")
+async def studio_run_sandbox(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:test")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    record = _agent_record_or_404(agent_store, tenant_id, name, version)
+    if record.status == AgentStatus.VALIDATING:
+        record = _transition_or_409(
+            agent_store, tenant_id, name, version, AgentStatus.SANDBOX, principal.user_id
+        )
+    elif record.status != AgentStatus.SANDBOX:
+        raise HTTPException(
+            status_code=409, detail="Sandbox runs require a validating or sandbox version."
+        )
+    try:
+        report = await _sandbox_runner(http_request, agent_store).run(
+            record.spec, tenant_id, principal=principal
+        )
+    except AgentCompileError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return report.to_dict()
+
+
+@app.get("/api/v1/agents/{name}/{version}/sandbox")
+def studio_get_sandbox(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:read")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    record = _agent_record_or_404(agent_store, tenant_id, name, version)
+    current = agent_store.get_current_version(tenant_id, name)
+    if not _can_read(principal, record, current):
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    latest = agent_store.latest_sandbox_run(tenant_id, name, version)
+    if latest is None:
+        raise HTTPException(status_code=404, detail="No sandbox run recorded.")
+    return {
+        **latest.report,
+        "run_id": latest.id,
+        "status": latest.status,
+        "created_at": latest.created_at,
+    }
+
+
+@app.post("/api/v1/agents/{name}/{version}/submit")
+def studio_submit_agent(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:create")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    record = _agent_record_or_404(agent_store, tenant_id, name, version)
+    if record.created_by is not None and principal.user_id != record.created_by:
+        raise HTTPException(status_code=403, detail="Only the creator can submit this draft.")
+    updated = _transition_or_409(
+        agent_store, tenant_id, name, version, AgentStatus.PENDING_APPROVAL, principal.user_id
+    )
+    return _version_summary(updated, agent_store.get_current_version(tenant_id, name))
+
+
+@app.post("/api/v1/agents/{name}/{version}/publish")
+def studio_publish_agent(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:publish")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    service = _lifecycle_service(http_request, agent_store, app_store)
+    break_glass = (
+        "disabled-auth demo profile (single anonymous operator)"
+        if settings.auth_mode == "disabled"
+        else None
+    )
+    try:
+        compiled = service.publish(
+            tenant_id, name, version, approver=principal, break_glass_reason=break_glass
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except AgentPublicationError as error:
+        raise _publication_error(error) from error
+    return {
+        "name": name,
+        "version": version,
+        "status": "published",
+        "checksum": compiled.spec.checksum,
+        "worker_ref": {"name": compiled.worker_ref.name, "version": compiled.worker_ref.version},
+    }
+
+
+@app.post("/api/v1/agents/{name}/{version}/reject")
+def studio_reject_agent(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:publish")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    _agent_record_or_404(agent_store, tenant_id, name, version)
+    updated = _transition_or_409(
+        agent_store, tenant_id, name, version, AgentStatus.REJECTED, principal.user_id
+    )
+    return _version_summary(updated, agent_store.get_current_version(tenant_id, name))
+
+
+@app.post("/api/v1/agents/{name}/{version}/disable")
+def studio_disable_agent(
+    name: str,
+    version: str,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:disable")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    service = _lifecycle_service(http_request, agent_store, app_store)
+    try:
+        updated = service.disable(tenant_id, name, version, actor=principal)
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except AgentPublicationError as error:
+        raise _publication_error(error) from error
+    return _version_summary(updated, agent_store.get_current_version(tenant_id, name))
+
+
+@app.post("/api/v1/agents/{name}/rollback")
+def studio_rollback_agent(
+    name: str,
+    payload: AgentRollbackRequest,
+    http_request: Request,
+    _principal: Principal = Depends(require_scopes("agents:publish")),
+):
+    settings, app_store, agent_store = _studio_stores(http_request)
+    principal = _studio_tenant(http_request, _principal, app_store, settings)
+    tenant_id = principal.tenant_id or ""
+    service = _lifecycle_service(http_request, agent_store, app_store)
+    try:
+        compiled = service.rollback(
+            tenant_id, name, actor=principal, target_version=payload.to_version
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except AgentPublicationError as error:
+        raise _publication_error(error) from error
+    return {
+        "name": name,
+        "version": compiled.version,
+        "status": "published",
+        "current_version": compiled.version,
+        "checksum": compiled.spec.checksum,
+    }
 
 
 @app.post("/api/v1/tasks", response_model=TaskResponse)
