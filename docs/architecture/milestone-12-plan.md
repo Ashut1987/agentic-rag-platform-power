@@ -298,3 +298,29 @@ Sequencing: R1 + R2 before the next release tag; R3 before any regulated
 pilot; R5 visibility with the next monitor touch; R6/R7 evidence-gated;
 R4/R8/R9 standing disciplines; R10 optional. Each fix lands as its own PR
 with the plumbing checklist where settings change.
+
+### Pick-up queue for the coding agent (verified 2026-12-21)
+
+**Start here — read this subsection first.** Work the queue top-down, **one PR
+per item**, each against `main`, architect review before merge. Update this
+table's Status cell in the same PR that lands the fix (never mark Fixed ahead
+of merge). Kernel stays generic (no overlay/domain names); any new setting
+follows the plumbing checklist (settings → `.env.example` → Compose
+passthrough → accelerator validation → docs) in the same PR.
+
+| Order | Item | Next action (exact) | Acceptance evidence |
+|---|---|---|---|
+| 1 | **R2 landing** (code DONE, not on `main`) | The R2 change (`16e125f`, CI job + Appendix-C Fixed row) was merged by PR #81 into branch `fix/r1-version-single-source` (merge commit `444b9d7`) — it is **not** on `main` (R1 `801a3c0` is). Land it: open PR `fix/r1-version-single-source → main` (expected diff vs `main`: `.github/workflows/ci.yml` +37 and the R2 row only), **or** cherry-pick `16e125f` onto a fresh `fix/r2-pgvector-ci` branch targeting `main`. Then delete both `fix/r1-*`/`fix/r2-*` branches. | `git merge-base --is-ancestor 16e125f main` passes; `pgvector integration (live)` check green on `main`; R2 row already reads Fixed — no second docs edit needed |
+| 2 | **R3 accelerator OIDC gate** | In `config.py` accelerator validation: when `auth_mode ∈ {oidc, hybrid}`, require `oidc_require_email_verified is True` unless an explicit documented-risk override env is set (name it in the PR; audit-log the override). Keep `regulated-enterprise` preset forcing `True` (already unrelaxable via stake file). Plumbing: `.env.example` + `deploy/compose.yaml` default + overview/threat-model note in the same PR | Startup-error tests for oidc/hybrid×accelerator without the flag and with override; existing auth/stake tests green; docs state the requirement |
+| 3 | **R5 monitor completeness** | Extend monitor aggregates (`storage/request_metrics.py` dashboard read) with per-tenant/task usage-completeness: `calls_with_usage`, `total_calls`, `completeness_ratio`; keep soft-cap semantics untouched. Surface in existing monitor payload; no new endpoint | Aggregate unit tests (mixed measured/unmeasured rows); existing budget tests unchanged |
+| 4 | **R10 commit convention** (optional, batched with any docs PR) | One-paragraph convention note in `CONTRIBUTING.md` + PR template line (`feat(M12#n): …` style). No tooling enforcement | Docs-only diff |
+
+**Parked — do not pick up without a separate approval/evidence gate:**
+R4 single-host (standing non-claim), R6 tier routing (bake-off first; consume
+`model_tier` at publish per §#8 residuals), R7 kernel response cache (ADR 0002
+repeat-rate trigger), R8 dependency drift (done, monitor only), R9 real-model
+adversarial eval (required before any injection-resistance claim).
+
+**Current verified state (2026-12-21):** R1 Fixed on `main` (PR #80) · R2 code
+complete on stranded branch, awaiting step 1 above · R3/R5/R10 open (queue
+2–4) · R4/R6/R7/R8/R9 parked/standing. No open PRs at time of writing.
