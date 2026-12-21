@@ -13,6 +13,7 @@ import unittest
 from importlib import metadata
 from pathlib import Path
 
+import agentic_rag_platform
 from agentic_rag_platform.api import app
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,16 @@ class VersionSingleSourceTests(unittest.TestCase):
             f"pyproject version should track the next release line: {_pyproject_version()}",
         )
         self.assertNotEqual(app.version, "1.2.0")
+
+    def test_package_dunder_version_matches_distribution(self):
+        # R1: __version__ derives from metadata/pyproject (never a
+        # hardcoded literal) and agrees with the OpenAPI version.
+        try:
+            expected = metadata.version("agentic-rag-platform")
+        except metadata.PackageNotFoundError:
+            expected = _pyproject_version()
+        self.assertEqual(agentic_rag_platform.__version__, expected)
+        self.assertEqual(agentic_rag_platform.__version__, app.version)
 
 
 class DiagramPinTests(unittest.TestCase):
