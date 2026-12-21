@@ -272,3 +272,29 @@ demo profile.
 | D4 | First consumer tenant | One overlay tenant; kernel ships no domain templates | ☐ |
 | D5 | Creation Agent model tier (POC) | Deployment tier config; free/local for POC, pilot provider per residency decision | ☐ |
 | D6 | Publish gate strictness | Below-threshold sandbox cannot enter `pending_approval` | 2026-12-20 (AT) |
+
+## Appendix C — Architectural-review remediation backlog (added 2026-12-21)
+
+Source: independent architectural review (10 gaps/risks) checked against
+`main` @ `fa807f1`. PR #78 closed Milestone 12 item #8 only; it did **not**
+close the review items below. Status is as verified on 2026-12-21. Items are
+sequenced for coding-agent PRs with architect review; nothing here authorises
+a behaviour change to existing paths without its own item acceptance.
+
+| # | Review item | Status on `main` | Planned fix | Gate |
+|---|---|---|---|---|
+| R1 | `__version__` footgun (`0.1.0` vs pyproject `0.4.0`) | **Open** — `__init__.py` still hardcodes `0.1.0`; OpenAPI version already derives from distribution metadata | Derive `__version__` from `importlib.metadata` (pyproject fallback for source trees, mirroring `api._package_version`); add a test asserting `__version__` == distribution/pyproject version so drift fails CI | Before next release tag |
+| R2 | pgvector integration test opt-in (`TEST_PGVECTOR_DSN` unset in CI) | **Open** — no workflow sets the DSN; live test skips by design | Add pgvector service to the PR CI job (or a dedicated integration job + nightly) and set `TEST_PGVECTOR_DSN`; keep the DSN-gated skip for local runs | Before next release tag |
+| R3 | OIDC `email_verified` default `False` | **Open (documented risk)** — `regulated-enterprise` preset forces `True`; accelerator profile does not | Accelerator validation: when `auth_mode` is `oidc`/`hybrid`, require `OIDC_REQUIRE_EMAIL_VERIFIED=true` unless an explicit documented-risk override is set; keep preset behaviour. Update `.env.example`/Compose/docs in the same PR (plumbing checklist) | Before regulated pilot |
+| R4 | Single-host topology (SQLite app DB, shared volume) | **Known limit, correctly labelled** — overview/topologies already state single-host golden path; scale-out is roadmap | No code change in this backlog. Client material must say “single-host pilot topology”, never HA/scale-out. Revisit only with a funded multi-host requirement (shared transactional stores + gateway limiting) | Standing non-claim |
+| R5 | Soft token budgets only (unmeasured usage never blocks) | **Known limit, correctly labelled** — `evaluate_token_budget` blocks only on reported usage; unmeasured rows are surfaced | Keep soft semantics; add completeness visibility (calls with usage / total calls) to monitor aggregates so operators see blind spots. Pair with provider-side caps in deployment guidance; do not market as hard spend guarantees | P1 |
+| R6 | One model endpoint; no task/tenant routing | **Partially outdated** — generator/critic models are separately configurable (`GENERATOR_MODEL`/`CRITIC_MODEL`) on one endpoint/key; Studio `model_tier` is an unconsumed alias | Roadmap: tier aliases behind the existing provider seam (small/main/strong), difficulty/verifier-failure escalation, per-tier budgets. No gateway dependency until multi-provider routing is proven necessary. `model_tier` consumption at publish is already tracked in §#8 residuals | Roadmap (bake-off first) |
+| R7 | No kernel response cache (ADR 0002 parked) | **Correctly parked** — repeat-rate telemetry ships in kernel; exact-answer cache exists only in the India overlay | No kernel build until measured repeat rate crosses the ADR threshold (≈10–15%) or a client SLA requires it. Keep ADR revisit trigger; do not market overlay caching as a kernel capability | Roadmap (evidence-gated) |
+| R8 | Dependency drift (`requirements.txt` → generated `requirements-api.txt` → dynamic pyproject deps) | **Guarded** — generator + `--check` drift test in CI (`test_requirements_api_matches_generator`) | No action beyond keeping the drift test. Note the manually maintained `[dev]` extras as the remaining drift surface in deploy docs if not already stated | Closed (monitor) |
+| R9 | Prompt-injection fixtures are plumbing-only | **Correctly labelled** — fixtures are explicitly never resistance proof (Milestone 6 #7) | Before any safety claim: adversarial golden set against the selected production model, with measured refusal/attack-success rates. Until then keep the non-claim wording | Before safety claims |
+| R10 | No conventional-commit enforcement | **Open (cosmetic)** — subjects are conventional-style in practice (`feat(M12#n): …`) but unenforced | Optional: add a commit-message convention note to CONTRIBUTING/PR template. Do not block releases on tooling enforcement (commitizen etc.) at pilot stage | P2 / optional |
+
+Sequencing: R1 + R2 before the next release tag; R3 before any regulated
+pilot; R5 visibility with the next monitor touch; R6/R7 evidence-gated;
+R4/R8/R9 standing disciplines; R10 optional. Each fix lands as its own PR
+with the plumbing checklist where settings change.
