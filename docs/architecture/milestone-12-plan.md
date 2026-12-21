@@ -15,9 +15,10 @@
 > Compose passthrough → accelerator validation → docs). Stop at each item's
 > acceptance gate and report deviations with rationale instead of improvising.
 
-- Status: **In progress** (drafted 2026-12-19; Phase 0 decisions D1–D3 frozen
-  2026-12-20 (AT) — see Appendix B; D6 (strict sandbox gate) decided
-  2026-12-20 (AT) for item #5; D4–D5 still pending)
+- Status: **Complete** (drafted 2026-12-19; items #1–#8 shipped — #8 hardening/
+  docs/evidence lands with the final PR; Phase 0 decisions D1–D3 and D6 frozen
+  2026-12-20 (AT) — see Appendix B; D4–D5 remain deployment-time decisions
+  for the pilot overlay, by design)
 - Baseline: `main` @ `5d504be` (v0.4.0 line; Milestone 11 complete)
 - Target: clients' trained maintainers create bounded agents from simple text or
   templates; a draft-only Creation Agent proposes an `AgentSpec`; deterministic

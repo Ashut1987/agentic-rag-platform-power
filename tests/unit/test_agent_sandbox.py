@@ -225,6 +225,26 @@ class SandboxRunnerTests(unittest.IsolatedAsyncioTestCase):
         persisted = self.store.latest_sandbox_run(self.tenant_id, spec.name, spec.version)
         self.assertEqual(persisted.status, "budget_blocked")
 
+    async def test_sandbox_smoke_latency_and_cost_report(self):
+        # #8 load/latency smoke (fake executors): a 3-case sandbox run
+        # completes well inside a generous bound and the persisted
+        # report carries the cost fields (tier class + token totals).
+        import time
+
+        spec = self._sandbox_spec(_spec("qa_retrieval", "support_qa"))
+        runner, _registry = self._runner()
+        started = time.perf_counter()
+        report = await runner.run(spec, self.tenant_id, principal=_principal(self.tenant_id))
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 10.0)
+        self.assertEqual(report.cost_class, spec.model_tier)
+        self.assertGreaterEqual(report.latency_ms, 0)
+        persisted = self.store.latest_sandbox_run(self.tenant_id, spec.name, spec.version)
+        self.assertEqual(persisted.report["cost_class"], spec.model_tier)
+        self.assertIn("tokens_in", persisted.report["totals"])
+        self.assertIn("tokens_out", persisted.report["totals"])
+        self.assertTrue(all(c.latency_ms >= 0 for c in report.cases))
+
     async def test_sandbox_compilation_is_evicted_after_run(self):
         spec = self._sandbox_spec(_spec("qa_retrieval", "support_qa"))
         runner, registry = self._runner()

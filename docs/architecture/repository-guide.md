@@ -163,7 +163,7 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `scripts/fake_model_server.py` | Deterministic fake OpenAI-compatible model fixture for CI/smoke (no host llama-server) |
 | `scripts/generate_requirements_api.py` | Generates `requirements-api.txt` from `requirements.txt` (denylist: streamlit/torch stack); `--check` drift guard |
 | `scripts/start-accelerator.sh`, `scripts/smoke-accelerator.sh` | Bash wrappers over the shared Python deployment core |
-| `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, worker/pipeline/dispatcher model, overlay application pattern, topologies |
+| `docs/architecture/overview.md` | Ports/adapters, profile-driven retrieval, tenant routing, job lifecycle, worker/pipeline/dispatcher model, overlay application pattern, Agent Studio control plane, topologies |
 | `examples/overlay-spike/` | Disposable reference overlay spike (fixture sources, parser+rules workers, pipeline, composition root) — contract proof, not a product |
 | `docs/architecture/repository-guide.md` | This file and codebase map |
 | `docs/architecture/chunking-embedding-retrieval-strategy.md` | Chunking/embedding/retrieval strategy decisions |
@@ -178,6 +178,7 @@ live integration test is opt-in via `TEST_PGVECTOR_DSN`).
 | `docs/security/threat-model.md` | Assets, trust boundaries, threats, mitigations, explicit non-claims |
 | `docs/runbooks/poc-demo.md` | Build, deploy, verify, and present a local POC |
 | `docs/runbooks/backup-restore.md` | Backup and restore procedures for pilot data |
+| `docs/runbooks/studio-rehearsal.md` | Agent Studio rehearsal: create → sandbox → approve → invoke → disable/rollback, plus failure drills |
 | `docs/reports/sample-evaluation-report.md` | Stamped sample evaluation report over the synthetic demo corpus |
 | `.github/workflows/ci.yml` | Python-version matrix, lint, tests, package checks, container configuration validation |
 | `.github/workflows/security.yml` | Dependency review/audit, Bandit, secret scanning, container scanning |

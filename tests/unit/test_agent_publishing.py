@@ -203,6 +203,21 @@ class LifecycleIntegrationTests(LifecycleBase):
         response = await self._invoke(version="1.0.0")
         self.assertEqual(response.result.value["answer"], "The project ends in June.")
 
+    async def test_publish_smoke_latency(self):
+        # #8 smoke: compile-on-publish completes well inside a generous
+        # bound on the fake stack (guards accidental blocking paths).
+        import time
+
+        self._to_pending(_spec(version="1.0.0"))
+        started = time.perf_counter()
+        self.service.publish(
+            self.tenant.id,
+            "support_qa",
+            "1.0.0",
+            approver=self._principal(self.approver),
+        )
+        self.assertLess(time.perf_counter() - started, 10.0)
+
     async def test_audit_trail_records_publish_and_rollback(self):
         approver = self._principal(self.approver)
         self._to_pending(_spec(version="1.0.0"))

@@ -171,6 +171,73 @@ tenant from state/context).
   failures are logged and swallowed so alerting availability never
   gates job execution.
 
+### Agent Studio creation plane (Milestone 12)
+
+The Studio is a **control plane** over the same kernel: a draft-only
+Creation Agent proposes `AgentSpec` definitions, deterministic
+validators and a budgeted sandbox evaluate them, and a second person
+publishes them as versioned workers executed by the existing
+dispatcher/`JobWorker`. The Creation Agent never routes, publishes,
+or executes client work at runtime. Threats specific to this plane:
+
+- **Malicious creation text (injection at authoring time).** The
+  plain-text request is untrusted data. It is policy-scanned
+  (instruction-injection markers, secret-shaped patterns) *before*
+  any LLM call, so hostile text rejects deterministically without
+  spending tokens, and is delimited as data in the creation prompt.
+  Controls: `application/agent_creation.py` pre-scan; tests in
+  `test_agent_creation.py` (LLM asserted not called).
+- **Malicious or foreign spec content from the model.** Model output
+  is untrusted: tolerant parsing feeds the full deterministic
+  validator pipeline (schema → allowlists → source existence →
+  content policy → budget ceilings → evaluation coverage), failures
+  return field-level reasons without echoing client values, and no
+  field is silently repaired. A model-emitted `published` status is
+  rejected — drafts stay drafts. Controls: `validate_agent_draft`;
+  tests cover injection in prompt text, secret-shaped purpose,
+  foreign sources, over-budget, oversized prompts.
+- **Source-boundary escape.** Retrieval templates must declare
+  sources at compile time, and every invocation must resolve to a
+  declared source (explicit, spec-pinned, or the single declared
+  default) or fail with the generic 422 — an agent can never widen
+  into an unrestricted tenant-namespace search. Controls:
+  `_resolve_source` + compile gates in `application/agents.py`;
+  regression tests in `test_agent_compiler.py` (PR #73 review probes).
+- **Sandbox abuse (cost exhaustion, evidence leakage).** Sandbox runs
+  execute under a hard cumulative budget (min of agent caps and
+  sandbox ceilings for tokens/calls/deadline) in an isolated registry
+  that is evicted after the run; exhaustion stops the run with
+  `budget_blocked` evidence. Evidence stores answer digests/lengths
+  by default — raw answer text only under the existing opt-in payload
+  policy. Controls: `application/agent_sandbox.py`; tests in
+  `test_agent_sandbox.py`.
+- **Approval bypass.** Publish/disable scopes are held only by
+  owner/admin (`*`) in the MVP mapping; the lifecycle enforces
+  creator ≠ approver at the publish transition, the sandbox gate
+  requires a passed run for the exact version checksum before
+  `pending_approval`, submit is creator-only, and the service layer
+  re-checks scopes as defence in depth behind the API gates.
+  Controls: `auth/store.py` scope mapping, `storage/agents.py`
+  transition guards, `application/agent_publishing.py`; tests in
+  `test_agent_scopes.py`, `test_agent_sandbox.py` (gate),
+  `test_agent_publishing.py`, `test_agent_studio_api.py`.
+- **Registry confusion / stale compiled entries.** Worker/pipeline
+  names are tenant-qualified; dispatch is keyed by
+  (verified tenant, name, version) with indistinguishable 404s for
+  unknown vs foreign agents; versions are immutable (edits are new
+  versions). Store-bound registries verify *published + current
+  pointer* on every dispatch and lazily hydrate misses from the app
+  DB, so cross-process disable/rollback take effect without trusting
+  stale in-memory state. Controls: `application/agents.py`
+  coherence/hydration, `application/agent_publishing.py` lifecycle;
+  tests in `test_agent_compiler.py`, `test_agent_publishing.py`.
+- **Residual (tracked):** `compile_agent` and direct registry
+  execution remain trusted internal seams (like worker registration
+  itself); `PromptSpec.text` is policy-scanned but not yet injected
+  into template prompts at runtime; `model_tier`/guardrail
+  consumption at publish is via re-validation only. None of these is
+  reachable from Studio API/UI callers beyond their scope gates.
+
 ## Explicit non-claims
 
 - **Not** an internet-facing multi-tenant SaaS. The supported shapes
@@ -190,6 +257,11 @@ tenant from state/context).
 - **No** zero-retention promise from code: retention is whatever the
   chosen model endpoint, vector store, backups, and volume lifecycle
   are configured to be.
+- **No** arbitrary code generation, connector/MCP workers, or
+  reader-originated agents in the Studio (Milestone 12): published
+  agents are declarative, allowlisted templates executed by trusted
+  kernel handlers; connectors/MCP adapters and code-generating
+  builders remain roadmap items behind separate approvals.
 
 ## Residual risks for reviewers
 
