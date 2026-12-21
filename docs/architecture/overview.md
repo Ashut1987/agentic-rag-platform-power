@@ -242,6 +242,52 @@ lands generically in the kernel as its own change — never as an
 app-shaped fork. Explicit non-claims remain: multi-host scale-out,
 tool brokering/credential brokering, and dynamic loading.
 
+## Agent Studio control plane (Milestone 12)
+
+The Studio is an optional control plane *on* the kernel above — clients'
+trained maintainers create bounded agents, but nothing about runtime
+execution changes: the deterministic dispatcher/`JobWorker` remains the
+only runtime master, and a published agent is an ordinary governed
+worker (`agent_invoke` task) with budgets, audit, and telemetry.
+
+- **Control plane (authoring):** a draft-only Creation Agent
+  (`application/agent_creation.py`) turns plain text/template choice
+  into a structured `AgentSpec` draft or clarifying questions; a
+  deterministic validator pipeline (schema → allowlists → source
+  existence → content policy → budget ceilings → evaluation coverage)
+  rejects unsafe drafts with field-level reasons. Drafts advance
+  `draft → validating → sandbox → pending_approval → published` in the
+  app-DB registry (`storage/agents.py`): versions are immutable and
+  checksummed, edits are new versions.
+- **Sandbox gate:** the sandbox runner compiles the draft in an
+  isolated registry under a hard cumulative budget and persists
+  per-version evidence (answers as digests unless payload logging is
+  opted in, citations, refusal/verifier outcomes, tokens, latency,
+  cost class). Entering `pending_approval` requires the latest run for
+  that checksum to have passed (strict gate, Phase 0 D6).
+- **Publishing:** a second person (creator ≠ approver; publish/disable
+  scopes are owner/admin-only in the MVP mapping) publishes via the
+  lifecycle service (`application/agent_publishing.py`): re-validate →
+  compile-on-publish to tenant-qualified worker/pipeline refs → flip
+  the current pointer → audit. Disable evicts immediately and flips DB
+  status; rollback moves the pointer to a prior published version and
+  recompiles it. The Studio API (`/api/v1/agents`), Streamlit Agent
+  Studio view, and `agentic-rag-agents` CLI are thin, scope-gated
+  surfaces over the same service.
+- **Coherence across processes:** compiled registries are in-process
+  state, so store-bound dispatch verifies *published + current
+  pointer* against the app DB on every invocation and lazily hydrates
+  misses by compiling the published current version; worker startup
+  hydrates all current published agents. The sandbox uses its own
+  runner-owned registry, evicted after each run.
+- **Overlay fit:** the kernel ships no domain templates, sources, or
+  golden cases — overlays supply those (tenant sources, evaluation
+  cases, template parameterisation) while staying generic in kernel
+  code (the no-domain-names invariant). MVP templates are declarative
+  and allowlisted (`qa_retrieval`, `summarise`, `extract_structured`);
+  there is no arbitrary code generation, no unapproved connectors/MCP,
+  and no LLM-chosen routing anywhere in the plane.
+
 ## Supported topologies
 
 | Topology | Services | Vector store / app DB | Auth posture | Use |
@@ -260,5 +306,6 @@ SBOM/provenance, publish to GHCR, and add a build-provenance attestation.
 Cloud deployment remains environment-specific and must use protected
 environments and short-lived identity rather than static cloud keys. See
 the [GitHub branching strategy](./branching-strategy.md), the
-[POC demo runbook](../runbooks/poc-demo.md), and
-[backup/restore](../runbooks/backup-restore.md).
+[POC demo runbook](../runbooks/poc-demo.md),
+[backup/restore](../runbooks/backup-restore.md), and the
+[Agent Studio rehearsal runbook](../runbooks/studio-rehearsal.md).

@@ -156,7 +156,14 @@ with per-worker governance and a conformance kit shipped in the kernel
 package; master dispatcher routing by task + tenant stake with per-job
 budgets, dead-lettering, `job_events` audit, cron scheduling and health
 alerts; overlay applications compose kernel workers/pipelines without
-kernel edits, demonstrated by the reference spike (Milestone 10).
+kernel edits, demonstrated by the reference spike (Milestone 10);
+Governed Agent Studio (Milestone 12): versioned checksummed AgentSpec
+registry with immutable versions, draft-only Creation Agent with
+deterministic validators, budgeted sandbox evaluation with persisted
+evidence and a strict publish gate, publish/disable/rollback lifecycle
+with creator≠approver separation of duties, and Studio API/UI/CLI —
+published agents execute only through the existing
+dispatcher/`JobWorker`.
 
 **Qualified — deployment-dependent:** "scales via decoupled API/worker/inference"
 (single-host accelerator profile today; multi-host is roadmap topology);
@@ -168,7 +175,10 @@ semantic response caching (ADR 0002); LLM routing by task/tenant; per-tenant
 currency budgets; "production-ready", user-count proofs, certifications;
 multi-host scale-out; tool/credential brokering; dynamic or YAML-defined
 worker loading (workers/pipelines/sources are registered in code only —
-Milestone 10 non-claims, unchanged).
+Milestone 10 non-claims, unchanged); Studio reader-originated agent
+requests, connector/MCP adapter workers, a code-generating agent
+builder, and multi-IdP/SAML for the Studio (all deferred behind
+separate approvals — Studio templates are declarative and allowlisted).
 
 ## Sequencing & Gates
 

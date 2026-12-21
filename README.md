@@ -107,7 +107,8 @@ itself is never forked per application.
 | Golden-path deployment: one-command onboarding with human approval gate, redacted evidence pack, CI golden-path with fake-model fixture | Shipped |
 | Kernel worker library (intake guard, query planner utilities, deterministic verifiers, staged ingestion framework) + conformance kit shipped in the kernel package | Shipped (Milestones 9–10) |
 | Overlay application pattern: external apps compose kernel workers/pipelines/sources without kernel edits (reference spike in CI) | Shipped (Milestone 10) |
-| Multi-host scale-out, response caching, LLM model routing, connectors/OCR | Roadmap — labelled as such throughout the docs, never claimed as shipped |
+| Governed Agent Studio: versioned AgentSpec registry, draft-only Creation Agent + deterministic validators, sandbox-gated publish with creator≠approver, publish/disable/rollback lifecycle, Studio API/UI/CLI (control plane; runtime stays the existing dispatcher) | Shipped (Milestone 12) |
+| Multi-host scale-out, response caching, LLM model routing, connectors/OCR | Roadmap - labelled as such throughout the docs, never claimed as shipped |
 
 ## Governance, tracing and cost
 
