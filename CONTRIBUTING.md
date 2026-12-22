@@ -32,6 +32,16 @@ the repository's review and required-check rules. See the
 [GitHub branching strategy](./docs/architecture/branching-strategy.md) for
 branch examples, release tags, and recommended repository settings.
 
+Write commit subjects in conventional-commit style —
+`<type>(<scope>): <imperative summary>` (for example
+`feat(M12#3): declarative template handlers + compile_agent compiler`,
+`fix(R1): derive __version__ from distribution metadata`, or
+`ci(R2): run live pgvector integration test in CI`): use a type from
+`feat`, `fix`, `docs`, `ci`, `chore`, `security`, `refactor`, or `test`,
+keep the subject imperative and concise, and put the rationale in the
+commit/PR body. The convention is followed by example and review, not
+by tooling enforcement (Appendix C R10).
+
 Add focused tests for behavior changes. Integration tests that require Pinecone
 or a model server must be explicitly marked and must not run in the default
 credential-free CI workflow.
