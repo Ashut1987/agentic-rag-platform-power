@@ -211,6 +211,16 @@ def render_monitoring_dashboard() -> None:
         f"{summary['positive_feedback']} / {summary['negative_feedback']}",
     )
 
+    completeness = summary.get("completeness_ratio")
+    third_row = st.columns(4)
+    third_row[0].metric(
+        "Usage completeness",
+        "Not available"
+        if completeness is None
+        else f"{completeness * 100:.1f}% "
+        f"({summary.get('calls_with_usage', 0)}/{summary.get('total_calls', 0)} calls)",
+    )
+
     st.subheader("Daily activity")
     if data["daily"]:
         st.dataframe(data["daily"], use_container_width=True, hide_index=True)

@@ -298,7 +298,8 @@ def read_dashboard_metrics(
                    COALESCE(SUM(rating = 'up'), 0) AS positive,
                    COALESCE(SUM(rating = 'down'), 0) AS negative,
                    COALESCE(SUM(tokens_in), 0) AS tokens_in,
-                   COALESCE(SUM(tokens_out), 0) AS tokens_out
+                   COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                   COALESCE(SUM(tokens_in IS NOT NULL OR tokens_out IS NOT NULL), 0) AS measured
             FROM request_metrics
             WHERE occurred_at >= ? AND (? IS NULL OR tenant_id IS ?)
             """,
@@ -401,6 +402,12 @@ def read_dashboard_metrics(
         "avg_tokens_per_request": (
             round((agg["tokens_in"] + agg["tokens_out"]) / agg["total"], 1) if agg["total"] else 0.0
         ),
+        # Usage completeness (R5): share of calls whose endpoint
+        # reported token usage. Soft token budgets only ever see the
+        # measured subset — this ratio makes the blind spot visible.
+        "calls_with_usage": agg["measured"],
+        "total_calls": agg["total"],
+        "completeness_ratio": (round(agg["measured"] / agg["total"], 4) if agg["total"] else None),
     }
 
     recent_requests = [
@@ -436,6 +443,13 @@ def read_dashboard_metrics(
                 "tokens_out": row["tokens_out"],
                 "total_tokens": row["tokens_in"] + row["tokens_out"],
                 "unmeasured_requests": row["unmeasured"],
+                "calls_with_usage": row["requests"] - row["unmeasured"],
+                "total_calls": row["requests"],
+                "completeness_ratio": (
+                    round((row["requests"] - row["unmeasured"]) / row["requests"], 4)
+                    if row["requests"]
+                    else None
+                ),
                 "avg_latency_ms": round(row["avg_latency"], 1)
                 if row["avg_latency"] is not None
                 else 0.0,

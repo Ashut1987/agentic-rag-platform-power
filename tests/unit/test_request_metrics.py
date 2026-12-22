@@ -66,6 +66,47 @@ class RequestMetricsTests(unittest.TestCase):
         self.assertNotIn("prompt", columns)
         self.assertNotIn("response", columns)
 
+    def test_usage_completeness_mixed_measured_and_unmeasured(self):
+        # R5: completeness = calls_with_usage / total_calls per summary
+        # and per task type; soft-cap semantics are untouched elsewhere.
+        def record(request_id, task_type, tenant="tenant-a", **tokens):
+            record_request(
+                request_id,
+                "POST",
+                "/api/v1/tasks",
+                200,
+                10.0,
+                task_type=task_type,
+                tenant_id=tenant,
+                path=self.database_path,
+                **tokens,
+            )
+
+        record("m-1", "retrieve_answer", tokens_in=10, tokens_out=5)
+        record("m-2", "retrieve_answer", tokens_in=3)  # measured: one side reported
+        record("u-1", "retrieve_answer")  # unmeasured: neither side reported
+        record("m-3", "extract", tokens_out=7)
+        record("u-2", "extract")
+        record("other-1", "extract", tenant="tenant-b", tokens_in=99, tokens_out=99)
+
+        dashboard = read_dashboard_metrics(days=7, path=self.database_path, tenant_id="tenant-a")
+        summary = dashboard["summary"]
+        self.assertEqual(summary["total_calls"], 5)
+        self.assertEqual(summary["calls_with_usage"], 3)
+        self.assertEqual(summary["completeness_ratio"], 0.6)
+
+        by_task = {row["task_type"]: row for row in dashboard["by_task_type"]}
+        self.assertEqual(by_task["retrieve_answer"]["calls_with_usage"], 2)
+        self.assertEqual(by_task["retrieve_answer"]["total_calls"], 3)
+        self.assertEqual(by_task["retrieve_answer"]["completeness_ratio"], 0.6667)
+        self.assertEqual(by_task["retrieve_answer"]["unmeasured_requests"], 1)
+        self.assertEqual(by_task["extract"]["completeness_ratio"], 0.5)
+
+        empty = read_dashboard_metrics(days=7, path=self.database_path, tenant_id="tenant-none")
+        self.assertEqual(empty["summary"]["total_calls"], 0)
+        self.assertEqual(empty["summary"]["calls_with_usage"], 0)
+        self.assertIsNone(empty["summary"]["completeness_ratio"])
+
     def test_recent_requests_limit_applies_in_the_query(self):
         for index in range(8):
             record_request(

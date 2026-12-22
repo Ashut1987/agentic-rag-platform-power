@@ -54,12 +54,20 @@ jobs:
         # advisories still affect it (OSV last_affected/versions include
         # 3.13.0). Ignored by exact ID until upstream ships a fix — remove
         # when pip-audit passes bare (see #25). Keep in sync with release.yml.
+        # TEMPORARY (tracking #88): pillow 13.0.0 (latest release,
+        # transitive via [dev]/streamlit) is affected by
+        # GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940 (ImageMath int div/mod
+        # hardware exception) with no fixed release yet (OSV
+        # last_affected 13.0.0). Kernel code does not use PIL/ImageMath.
+        # Ignored by exact ID until a fixed release ships — remove when
+        # pip-audit passes bare (see #88).
         run: >-
           pip-audit
           --ignore-vuln PYSEC-2026-4403
           --ignore-vuln PYSEC-2026-4404
           --ignore-vuln PYSEC-2026-4405
           --ignore-vuln PYSEC-2026-4406
+          --ignore-vuln CVE-2026-137940
       - name: Scan application source
         run: bandit -c pyproject.toml -r src
 
